@@ -15,7 +15,7 @@ class CodexACPClient(ACPClientBase):
     """ACP client for OpenAI Codex via codex-acp adapter.
 
     Requires:
-        - codex-acp binary (``npm install -g "@agentclientprotocol/codex-acp@>=2.5.0"``)
+        - codex-acp binary (``npm install -g "@agentclientprotocol/codex-acp@>=2.13.0"``)
         - One of:
             (a) ``codex login`` (ChatGPT account auth — recommended,
                 exposes the models enabled for that account)
@@ -33,7 +33,7 @@ class CodexACPClient(ACPClientBase):
 
     1. ``ACPConfig.extra_args`` (Python code, highest priority)::
 
-           ACPConfig(provider="codex", model="codex-acp/gpt-5.5",
+           ACPConfig(provider="codex", model="codex-acp/default",
                      extra_args=["-c", 'model_reasoning_effort="high"'])
 
     2. ``CODEX_REASONING_EFFORT`` in ``ACPConfig.extra_env`` or the process
@@ -73,11 +73,13 @@ class CodexACPClient(ACPClientBase):
     authentication stores, or raw configuration dumps in diagnostics.
     """
 
+    _WINDOWS_DIRECT_EOF_TIMEOUT = 8.0
+
     def _get_acp_command(self) -> list[str]:
         binary = find_codex_binary()
         if not binary:
             raise FileNotFoundError(
-                'codex-acp not found. Install with: npm install -g "@agentclientprotocol/codex-acp@>=2.5.0"'
+                'codex-acp not found. Install with: npm install -g "@agentclientprotocol/codex-acp@>=2.13.0"'
             )
         cmd = [binary]
 
@@ -159,9 +161,8 @@ class CodexACPClient(ACPClientBase):
 
         # 4. Prefer an advertised model config option; use the legacy fallback
         #    only when no model option is advertised.
-        #    Model id format: "codex-acp/gpt-5.5" → strip prefix → "gpt-5.5".
-        #    Availability depends on the active ChatGPT or API credentials;
-        #    gpt-5.5 is a compatibility example, not a hard-coded default.
+        #    Explicit model IDs use the codex-acp/ prefix. Available models
+        #    depend on the active ChatGPT or API credentials.
         model_id = self._configured_model_id()
         if model_id:
             await self._set_model_if_supported(model_id)

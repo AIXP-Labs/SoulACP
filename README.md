@@ -6,7 +6,7 @@
 [![Python](https://img.shields.io/pypi/pyversions/soulacp)](https://pypi.org/project/soulacp/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-English | [简体中文](README_CN.md)
+[**English**](https://github.com/AIXP-Labs/SoulACP/blob/main/README.md) | [简体中文](https://github.com/AIXP-Labs/SoulACP/blob/main/README_CN.md)
 
 ## Contents
 
@@ -25,7 +25,7 @@ English | [简体中文](README_CN.md)
 - [Project Documents](#project-documents)
 - [AIXP Labs](#aixp-labs-aixpdev)
 - [License](#license)
-- [Alignment & Philosophy](#alignment-philosophy)
+- [Alignment & Philosophy](#-alignment--philosophy)
 
 ## Features
 
@@ -42,7 +42,7 @@ English | [简体中文](README_CN.md)
 - **Current ACP lifecycle**: Capability-gated authentication, logout, session close, request cancellation, and config APIs
 - **Pure stdlib core**: No required runtime dependencies; the OpenTelemetry API is optional
 
-SoulBot provides the application framework, SoulRun executes AISOP programs and
+SoulBot provides the application framework, SoulRun executes AIAP programs and
 AISP skills, and SoulACP connects providers over ACP. Calling applications retain
 orchestration, tool authorization and business policy.
 
@@ -52,7 +52,8 @@ SoulACP requires Python 3.10 or later and at least one supported agent CLI or
 ACP bridge installed and, when required, authenticated.
 
 The current source CI matrix targets standard, GIL-enabled CPython `3.10` through
-`3.15` on Windows and Ubuntu; installation permission (`>=3.10`) is not a test
+`3.15` on Windows and Ubuntu, with a Windows `3.16-dev` preview job.
+Installation permission (`>=3.10`) is not a test
 receipt. Check the CI result for the exact commit before claiming that every
 matrix job passed. Free-threaded builds, subinterpreters and experimental JIT
 modes are outside this qualification. Provider CLI integration is qualified
@@ -64,18 +65,15 @@ separately from Python compatibility.
 pip install soulacp
 ```
 
-GitHub and PyPI releases use the same version and are published together.
+SoulACP `0.2.7` is the latest release, published on GitHub and PyPI together.
 Use `python -m pip install soulacp` to select a Python interpreter explicitly.
-
-This checkout targets `0.2.6`, a local candidate until publication is recorded.
-`pip install soulacp` installs the latest published release, not an unpublished
-checkout. A local deployment is not a PyPI publication receipt.
+To upgrade an existing installation, run `python -m pip install --upgrade soulacp`.
 
 ### Current source
 
 You can also clone the GitHub repository and install from source locally.
-For a particular release, verify that its tag exists; otherwise use the recorded
-source commit matched to its artifacts. A candidate version is not a publication receipt.
+For a specific release, use its Git tag when available or the source commit
+recorded for its published artifacts.
 
 ```bash
 git clone https://github.com/AIXP-Labs/SoulACP.git
@@ -87,18 +85,24 @@ python -m pip install -e ".[dev]"
 ```
 
 Repository hooks are installed separately with Python >=3.11; library and test
-support remains >=3.10. See [the hook environment](CONTRIBUTING.md#repository-hook-environment).
+support remains >=3.10. See [the hook environment](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING.md#repository-hook-environment) ([简体中文](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING_CN.md#%E7%8B%AC%E7%AB%8B%E4%BB%93%E5%BA%93-hook-%E7%8E%AF%E5%A2%83)).
 
-Check the interpreter, distribution metadata, and imported module together:
+Use the target virtual environment's Python interpreter for this isolated
+installation check.
 
 ```bash
-python -c "import importlib.metadata as m, soulacp; print(m.version('soulacp')); print(soulacp.__version__)"
+python -I -c "import sys, importlib.metadata as m, soulacp; print(sys.executable); print(m.version('soulacp')); print(soulacp.__version__); print(soulacp.__file__)"
 ```
 
-Both values should be `0.2.6` when validating this checkout. Locally inspect
-`soulacp.__file__` if the values differ; redact personal paths before sharing
-diagnostics. Editable installs, wheels, and downstream lock files are distinct
-installation sources. Replacing files does not reload an already-running worker.
+`-I` excludes the user site-packages directory. For a `--user` installation, use
+its Python interpreter and run the same check from outside the checkout without
+`-I`.
+
+For this checkout, confirm the selected interpreter and inspect `soulacp.__file__`
+locally. The distribution and imported package must both report `0.2.7`.
+Redact personal paths before sharing diagnostics. Editable installs, wheels,
+and downstream lock files identify separate installation sources. A running
+worker must load the new code through its own lifecycle.
 
 ### Optional telemetry
 
@@ -142,7 +146,7 @@ ManagedSession automatically handles:
 - **Session reuse**: Reuse the user's logical session while its mapping remains valid and the provider supports restoration
 - **Explicit reset**: `reset_session(user_id)` clears a reviewed stale/overflowed session without implicit prompt replay
 - **Retry**: Exponential backoff on safe, pre-prompt transient failures
-- **Fallback**: Optional provider switch only when the prompt outcome is known not to be in progress
+- **Fallback**: When enabled, switch providers only for eligible failures before handing the prompt to the provider client
 
 ### Low-level API
 
@@ -220,14 +224,15 @@ installed = [agent.name for agent in list_installed_agents()]
 print("Installed:", installed)
 ```
 
+The Claude Agent ACP npm package requires Node.js >=22 and npm.
 Install the current Claude and Codex ACP bridges with:
 
 ```bash
-npm install -g "@agentclientprotocol/claude-agent-acp@>=0.100.0" "@agentclientprotocol/codex-acp@>=2.5.0"
+npm install -g "@agentclientprotocol/claude-agent-acp@>=0.114.0" "@agentclientprotocol/codex-acp@>=2.13.0"
 ```
 
 Keep the quotes so the shell does not treat `>` as a redirect. These ranges
-match SoulACP 0.2.6's installation hints; they are not exact version pins or
+match SoulACP 0.2.7's installation hints; they are not exact version pins or
 qualification of every later bridge/model combination. A bridge can bundle its
 own CLI/runtime, so upgrading a global `claude` or `codex` alone does not prove
 which runtime the bridge will use. Check the bridge's installed package metadata
@@ -320,15 +325,20 @@ asyncio.run(main())
 | Variable | Values | Default | Purpose |
 |----------|--------|---------|---------|
 | `CODEX_REASONING_EFFORT` | Bridge/model-dependent; for example `high` | `medium` when unset | Forwarded reasoning configuration, not a locally validated enum |
-| `CODEX_SANDBOX_MODE` | `read-only` / `workspace-write` / `danger-full-access` | (codex default) | File-system permission |
-| `CODEX_APPROVAL_POLICY` | `untrusted` / `on-request` / `never` | (Codex default) | Approval prompts |
-| `CODEX_NETWORK_ACCESS` | `true` / `1` / `yes` | not injected | Opt in to network in `workspace-write`; other values leave Codex config unchanged |
+| `CODEX_SANDBOX_MODE` | `read-only` / `workspace-write` / `danger-full-access` | (codex default) | Request a native filesystem setting |
+| `CODEX_APPROVAL_POLICY` | `on-request` / `never` | (Codex default) | Request a native approval policy |
+| `CODEX_NETWORK_ACCESS` | `true` / `1` / `yes` | not injected | Request network access with `workspace-write`; other values leave Codex config unchanged |
 
-Codex ACP 2.5 advertises native modes such as `read-only`, `workspace-write`,
-`agent` and `agent-full-access`. Inspect `session_mode_state` and select an
-advertised value with `set_mode()`; do not assume a `plan` mode is available.
-The `CODEX_SANDBOX_MODE` and `CODEX_APPROVAL_POLICY` overrides configure the native
-runtime separately. A mode name alone does not prove OS sandbox enforcement.
+Approval values depend on the Codex runtime used by the installed bridge.
+Current Codex runtimes reject an explicit `untrusted` approval policy.
+
+Codex ACP 2.13.0 advertises modes for the current session, including `read-only`,
+`workspace-write`, `agent` and `agent-full-access` where supported. Read
+`session_config_options` and select an advertised `mode` with
+`set_config_option()`. The legacy `set_mode()` applies to modes advertised in
+`session_mode_state`. Each built-in ACP mode applies its own sandbox and approval
+settings. Verify OS sandbox enforcement separately.
+[Codex ACP permission modes](https://github.com/agentclientprotocol/codex-acp/blob/v2.13.0/docs/permission-profiles.md)
 
 An explicit `model_reasoning_effort` in `ACPConfig.extra_args` takes precedence;
 otherwise SoulACP reads `extra_env` and then the permitted parent environment.
@@ -337,23 +347,49 @@ the installed bridge and model. SoulACP does not inject a Claude effort default;
 use `extra_env` for provider-supported controls when needed, without including
 credentials in examples or diagnostics.
 
-The following disables approval prompts, allows workspace writes, and enables
-network access. Use it only in a trusted workspace:
+The short chat example above uses the configured approval policy, which defaults
+to automatic approval. The following probe disables automatic approval and
+requests `INITIAL_AGENT_MODE=read-only` for a new session. The bridge can select
+its default when the requested mode is unavailable. Run the probe in the trusted
+working directory intended for the session. The probe confirms only this client's
+current session without sending a prompt and attempts to disconnect. An ordinary
+cleanup failure during error handling is reported while preserving the probe
+error. Before sending a prompt, verify the mode on the actual connection and
+session. Connecting can trigger native authentication.
 
-Bash:
+```python
+import asyncio
+import sys
+from soulacp import ACPConfig, CodexACPClient
 
-```bash
-export CODEX_SANDBOX_MODE=workspace-write
-export CODEX_APPROVAL_POLICY=never
-export CODEX_NETWORK_ACCESS=true
-```
+async def main():
+    config = ACPConfig(
+        provider="codex",
+        model="codex-acp/default",
+        auto_approve_permissions=False,
+        extra_env={"INITIAL_AGENT_MODE": "read-only"},
+    )
+    client = CodexACPClient(config)
+    try:
+        await client.connect()
+        selected = [
+            option.get("currentValue")
+            for option in client.session_config_options
+            if option.get("id") == "mode" and option.get("type") == "select"
+        ]
+        legacy_mode = (client.session_mode_state or {}).get("currentModeId")
+        if selected != ["read-only"] or legacy_mode not in (None, "read-only"):
+            raise RuntimeError("Codex ACP did not confirm the requested read-only mode")
+    except BaseException:
+        try:
+            await client.disconnect()
+        except Exception:
+            print("Codex ACP disconnect also failed.", file=sys.stderr)
+        raise
+    else:
+        await client.disconnect()
 
-PowerShell:
-
-```powershell
-$env:CODEX_SANDBOX_MODE = "workspace-write"
-$env:CODEX_APPROVAL_POLICY = "never"
-$env:CODEX_NETWORK_ACCESS = "true"
+asyncio.run(main())
 ```
 
 For API-key authentication, let Codex persist the selected authentication mode
@@ -465,14 +501,14 @@ asyncio.run(main())  # Closing the session flushes pending file-cache writes
 
 | Event | Behavior |
 |-------|----------|
-| Successful first request | New CLI session created, mapping stored after pool release (TTL 7 days) |
+| Successful request without a usable stored mapping | New CLI session created, mapping stored after pool release (TTL 7 days) |
 | Subsequent requests | Reuse the logical session when its mapping is valid and restoration succeeds |
 | Concurrent requests for one user/session | Serialized within one `ManagedSession` instance; different sessions can still run concurrently |
 | Context overflow | Raise to caller; call `reset_session(user_id)` only after deciding whether to submit a new turn |
 | Confirmed stale stored session | Clear that provider mapping once, then explicitly create a fresh session |
 | Pre-prompt connection/timeout error | Preserve the mapping and retry the same session within the configured attempt budget |
 | Prompt transport/RPC failure | Raise without retry or fallback because side effects may already exist |
-| Fallback | Switch provider only before prompt execution (e.g. startup failure); reuse that provider's own stored session |
+| Fallback | When enabled, switch providers only for eligible failures before handing off the prompt. Reuse the fallback provider's own stored session when available. |
 
 A logical session ID is not a promise that the original CLI process, child
 agents, or in-memory tools survive a disconnect. When restoration is unavailable,
@@ -539,6 +575,10 @@ async def main():
 
 asyncio.run(main())
 ```
+
+Acquiring with `session_id` and `fresh=True` opens a new transport and restores
+that native session. The pool raises `ACPResumeError` if restoration is rejected
+or returns a different session ID.
 
 Leaving a `pool.acquire()` context releases the lease; a reusable transport can
 remain connected in the pool. Reusing that session within the same pool is
@@ -660,7 +700,7 @@ variable selects this option, and no credential files are read to infer it.
 | `ACP_TIMEOUT_PROMPT` | 21600 | End-to-end prompt deadline (seconds, 6 hours) |
 | `ACP_TIMEOUT_STREAM` | 1800 | No-ACP-activity stream timeout (seconds, 30 minutes) |
 | `ACP_INHERIT_PARENT_ENV` | true | Inherit the full parent environment in provider and ACP terminal children |
-| `ACP_AUTO_APPROVE` | true | Prefer `allow_once`; false prefers `reject_once` |
+| `ACP_AUTO_APPROVE` | true | Without a handler, prefer `allow_once`; false prefers `reject_once` |
 | `ACP_ENABLE_FALLBACK` | false | Enable pre-prompt provider fallback |
 | `ACP_MAX_RETRIES` | 3 | Total pre-prompt attempt budget; `0` still performs one attempt |
 | `ACP_RETRY_BASE_DELAY` | 1 | Retry backoff base (seconds) |
@@ -668,25 +708,54 @@ variable selects this option, and no credential files are read to infer it.
 | `ACP_OTEL_PROPAGATE` | 0 | Inject active W3C `traceparent`/`tracestate` at subprocess startup when set to `1`; baggage is excluded |
 | `ACP_LOG_SENSITIVE_DATA` | 0 | Set exactly to `1` to opt into raw provider diagnostics in debug/error logs |
 
-> **Security:** `ACP_AUTO_APPROVE=true` automatically chooses an allow option
-> (`allow_once` preferred) when the agent requests permission. This is not an
-> OS sandbox. Set it to `false` for untrusted workspaces and review the provider
-> CLI's own permission model.
+> **Security:** Without an explicit handler, `ACP_AUTO_APPROVE=true` prefers
+> `allow_once` then `allow_always` for typed options. With `false`, the preference
+> is `reject_once` then `reject_always`. For legacy requests whose options all
+> omit `kind`, automatic approval selects the first valid option ID. Review the
+> provider CLI's own permission model and use OS isolation for untrusted workspaces.
 
 Permission requests outside an active prompt turn return a `cancelled` outcome,
 including before the first prompt, after completion, and for queued requests
 whose owning turn has ended or been cancelled. Duplicate option IDs are rejected
 before selection. Already-started replies cannot be withdrawn. ACP v1 has no
 prompt ID on permission requests, so a previously unseen late request arriving
-during a new turn cannot always be attributed to its original turn. Active-turn
-allow/reject policy is unchanged; this is not a human business-authorization gate.
+during a new turn cannot always be attributed to its original turn. Applications
+own the human authorization policy for business actions.
 
-`auto_approve_permissions=False` selects rejection for mediated
-`session/request_permission` requests; it is not a global deny switch for
-`fs/*` or `terminal/*` host services. Those services apply their own configured
-root, schema and resource checks, not a per-path human approval list for
-sensitive configuration files. Applications requiring stronger restrictions
-must enforce them through their host/provider policy and OS isolation.
+Without a handler, `auto_approve_permissions=False` selects an available typed
+rejection option for `session/request_permission`. A valid request with no
+compatible option returns `-32602`, including a legacy ID-only request in this
+configuration. The `fs/*` and `terminal/*` host services apply their own root,
+schema and resource checks. Applications enforce per-path human approval and
+any stronger restrictions through their host/provider policy and OS isolation.
+
+An explicit `permission_handler` receives frozen request data and must return a request-bound decision. `permission_handler=None` preserves boolean selection; a configured handler takes precedence over `auto_approve_permissions`. Errors, invalid decisions, cancellation or timeout cancel the request without falling back to automatic approval. A valid legacy ID-only request is cancelled before the handler runs. `permission_handler_timeout` defaults to `30.0` seconds and requires `0 < timeout <= 300`; it cannot preempt application code that blocks the event loop. Both new settings are keyword-only, preserving existing positional configuration arguments.
+
+```python
+from soulacp import ACPConfig
+
+async def permission_policy(request):
+    return request.cancelled()
+
+config = ACPConfig(
+    auto_approve_permissions=False,
+    permission_handler=permission_policy,
+)
+```
+
+`PermissionRequest`, `PermissionDecision`, `PermissionOption` and `PermissionHandler` are public imports from `soulacp`. The optional keyword-only `request.context` defaults to `None`; its type `PermissionContext` is imported from `soulacp.permissions`. Before approving a correlated Codex MCP request, the application must call `client.validate_permission_context(request)` and independently verify its owned registration, exact target, arguments and single-use policy. A public constructor, tool name, title or MCP marker alone never proves ownership or authorizes an `allow_once` decision.
+
+Codex requests marked as MCP approvals or linked to a previously observed MCP
+call ID require verified context. Missing or invalid context returns
+`cancelled` before the application handler or built-in selection runs, even
+when automatic approval is enabled. Argument correlation compares exact
+JSON types and values.
+
+Context fields are `provider`, `session_id`, `tool_call_id`, `server_name`, `tool_name` and `arguments`. They describe provider-sourced structured evidence, not tool safety or OS isolation. Correlation requires live activity received before the permission request on the same client, transport, session and turn after the prompt write; stale, conflicting or replayed evidence is refused and checked again before the reply. Safe object representations do not make raw fields safe to log.
+
+In SoulACP 0.2.7, Codex correlation retains at most 64 Native tool-call IDs per physical transport, including invalid or non-MCP starts. Turns, session changes, generation changes and failed loads do not reset this history. A 65th distinct ID blocks correlation until a new physical transport. Requests with unrecorded IDs then require verified context and are cancelled if that context is missing or invalid. IDs already recorded as non-MCP retain ordinary handling for requests without an MCP approval marker. There is no eviction, automatic rotation or retry. This is not 64 guaranteed permissions or unlimited-session support. Other provider permissions remain untrusted request data; the application owns its precise policy.
+
+These APIs are available in SoulACP 0.2.7. Verify the installed version and API before use. A permission handler is not a global host-service deny switch or a human business-authorization gate.
 
 `pool_size` is not a concurrency limit. Total physical capacity is bounded by
 `pool_max_connections` for each pool instance. Each `ManagedSession` creates
@@ -827,9 +896,12 @@ provided, all other fields are preserved without hidden environment overrides;
 the constructor still replaces `config.provider` and `config.model`. The
 pattern above uses the environment-selected provider and model explicitly.
 
-Prompt and stream deadline failures close the underlying transport and are not
-automatically retried or sent to a fallback provider. This prevents requests
-with an unknown outcome or partial output from being replayed.
+When a prompt or stream deadline expires, SoulACP stops reusing the connection
+and attempts to close its transport. A Windows direct EOF timeout can leave
+the same process and its pool reservation in place. The original timeout
+remains the primary error. SoulACP skips automatic retry and provider fallback
+for that request, preventing replay when the outcome is unknown or output is
+partial.
 For streaming APIs, time spent by the caller processing an already-yielded
 chunk is not charged again by the generator-side prompt deadline. A native
 ACP `session/prompt` RPC that is still in flight retains its original
@@ -840,9 +912,12 @@ the standard best-effort `$/cancel_request` notification. Incoming
 reply starts and return JSON-RPC code `-32800`; prompt timeout cleanup still
 retires the transport so a late response cannot leak into a later lease.
 
-Native ACP disconnect also attempts best-effort descendant cleanup: POSIX uses
-the CLI's separate process group, and Windows uses recorded descendant PIDs
-with parent-chain checks. Detached processes, snapshot races, and permission
+On Windows, the standard Claude and Codex clients send EOF on disconnect and
+wait up to eight seconds for the owned adapter process. The pool retains the
+process and its slot if the wait times out. Live Host terminals stay registered
+and can be released during pool cleanup once their exit is observed.
+For other native clients, descendant cleanup is best effort. POSIX uses the
+CLI's process group. The signal-based Windows path checks recorded parent chains. Detached processes, snapshot races, and permission
 failures are outside a guaranteed whole-tree cleanup contract. A cancel
 notification or a cleanup log entry is not proof that every descendant exited;
 an empty Windows snapshot, particularly after the CLI has exited, is not proof
@@ -937,9 +1012,12 @@ alone is not proof of that consumer's behavior. There is no automatic native-too
 Writes accept regular files only, validate the opened descriptor before truncating,
 and finish short writes. Pre-write validation failures leave the target unchanged;
 an I/O failure after writing begins may leave partial content. Writes are not atomic
-replacements and do not promise crash durability. Disconnect stops the CLI before
-waiting for owned file operations, but cannot interrupt permanently blocked kernel
-I/O or guarantee that all descendants exited. Metadata/list cancellation is not
+replacements and do not promise crash durability. Disconnect first attempts to
+close and reap the owned CLI transport. It then attempts Host service cleanup
+even if transport cleanup failed. On Windows, a direct EOF timeout can retain
+the same live CLI process and its pool reservation. File cleanup cannot interrupt
+permanently blocked kernel I/O or establish that all descendants exited.
+Metadata/list cancellation is not
 changed into an uninterruptible write-style wait. Requests are
 contained to `cwd` plus validated `additional_directories` and bound file, text,
 write, and directory sizes. Reads accept regular files only and enforce the byte
@@ -1046,7 +1124,7 @@ whether external side effects occurred:
 | `ACPRequestOutcomeUnknownError` | Execution may have started. Do not automatically replay; reconcile external effects first. |
 | `ACPPartialResponseError` | `partial_output` is incomplete original content, not a successful answer or public diagnostic. |
 | `ACPProtocolError` | Treat malformed completion as failure; keep raw `details` private. |
-| `ACPPromptTimeoutError` / `ACPStreamTimeoutError` | The transport is retired; no automatic retry or provider fallback. |
+| `ACPPromptTimeoutError` / `ACPStreamTimeoutError` | Retire the connection and attempt transport cleanup. Propagate the timeout without automatic retry or provider fallback. |
 | `RPCError` | `is_retryable` classifies a control-plane error; it does not authorize replaying a prompt with an unknown outcome. |
 | `ACPResumeError` | Handle unavailable session restoration explicitly; a new logical session does not establish original-child continuity. |
 
@@ -1088,56 +1166,86 @@ python -m pytest --run-integration tests/ -W error -v
 python -m ruff check src/soulacp/ tests/ examples/ tools/
 python -m ruff format --check src/soulacp/ tests/ examples/ tools/
 python -m pyright
-# Bash; in PowerShell, set `$env:PYTHONPATH = "src"` first.
+# Source type completeness (Bash)
 PYTHONPATH=src python -m pyright --verifytypes soulacp --ignoreexternal
 python -m bandit -q -r src/soulacp
 
 # Build into a new, nonexistent output directory; do not mix historical releases
-python tools/build_release.py --outdir dist/0.2.6
-python -m twine check dist/0.2.6/soulacp-0.2.6-py3-none-any.whl dist/0.2.6/soulacp-0.2.6.tar.gz
-python tools/check_sdist.py dist/0.2.6/soulacp-0.2.6.tar.gz
+python tools/build_release.py --outdir dist/0.2.7
+python -m twine check dist/0.2.7/soulacp-0.2.7-py3-none-any.whl dist/0.2.7/soulacp-0.2.7.tar.gz
+python tools/check_sdist.py dist/0.2.7/soulacp-0.2.7.tar.gz
 ```
 
-CI selects non-provider tests with `-m "not integration"`, so integration cases
-are deselected rather than counted as passes. The floating test matrix retains
-12 Windows/Ubuntu and Python `3.10` through `3.15` combinations; the frozen-stack
-job separately checks Python `3.12` on both platforms using patched `uv 0.13.7`:
+In native PowerShell, run the other static checks above as written and use this
+in place of the Bash type completeness command.
+
+```powershell
+$previousPythonPath = $env:PYTHONPATH
+try {
+    $env:PYTHONPATH = 'src'
+    python -m pyright --verifytypes soulacp --ignoreexternal
+} finally {
+    $env:PYTHONPATH = $previousPythonPath
+}
+```
+
+Codex opt-in smoke, disconnect, and stdio stress tests default to
+`codex-acp/default`. Authenticate the installed bridge with `codex login` for
+ChatGPT sign-in, or configure Codex API-key authentication first. Setting
+`OPENAI_API_KEY` alone does not select API-key authentication.
+
+The explicit model-selection test skips when `ACP_CODEX_TEST_MODEL` is unset.
+Set it to a concrete model ID, with or without the `codex-acp/` prefix. With a
+configured target, the test requires the bridge to advertise that model and
+report it as current after session setup. It checks the reported value directly
+and fails if either condition is unmet.
+
+CI selects non-provider tests with `-m "not integration"`. The regular matrix
+covers 12 Windows and Ubuntu combinations from Python 3.10 through 3.15, plus
+the Windows 3.16 preview. See the [contributor guide](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING.md#quality-standards) ([简体中文](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING_CN.md#%E8%B4%A8%E9%87%8F%E6%A0%87%E5%87%86))
+for the preview dependency requirements. CI
+also tests a fresh lowest-compatible direct development resolution and checks
+fresh development and hook resolutions on both platforms.
+
+Dependency declarations use lower bounds. `uv pip` resolves into a fresh
+environment, with `--resolution lowest-direct` for the direct minimums and
+the latest compatible transitive dependencies. The minimum and resolved
+dependency jobs use `PYTHONPATH=src` for the library. The audit wrapper
+uses the selected environment's package metadata and checks that the isolated
+auditor covers every installed third-party name and version. [uv resolution strategies](https://docs.astral.sh/uv/concepts/resolution/#resolution-strategy)
+
+This local check resolves minimum direct dependencies and runs strict
+non-integration tests. The full CI job also runs dependency compatibility
+checks, statement and branch coverage, and an installed-dependency audit.
+Use an installed Python 3.10 and fresh `.venv-ci-tools` and `.venv` directories:
 
 ```bash
-python3.12 -m venv .venv-ci-tools
-.venv-ci-tools/bin/python -m pip --isolated install "uv==0.13.7"
-.venv-ci-tools/bin/uv lock --no-config --check
-.venv-ci-tools/bin/uv sync --no-config --frozen --all-extras --python 3.12
-.venv-ci-tools/bin/uv pip check
-.venv-ci-tools/bin/uv run --no-config --frozen --all-extras pytest tests/ -W error -m "not integration" -q --cov=soulacp --cov-branch --cov-report=term
+python3.10 -m venv .venv-ci-tools
+.venv-ci-tools/bin/python -m pip --isolated install "uv>=0.13.7"
+.venv-ci-tools/bin/uv venv --no-config --python python3.10 .venv
+.venv-ci-tools/bin/uv pip install --no-config --python .venv/bin/python --resolution lowest-direct -r requirements-dev.txt
+PYTHONPATH=src .venv/bin/python -m pytest tests/ -W error -m "not integration" -q
 ```
 
 ```powershell
-py -3.12 -m venv .venv-ci-tools
-.venv-ci-tools\Scripts\python.exe -m pip --isolated install "uv==0.13.7"
-.venv-ci-tools\Scripts\uv.exe lock --no-config --check
-.venv-ci-tools\Scripts\uv.exe sync --no-config --frozen --all-extras --python 3.12
-.venv-ci-tools\Scripts\uv.exe pip check
-.venv-ci-tools\Scripts\uv.exe run --no-config --frozen --all-extras pytest tests/ -W error -m "not integration" -q --cov=soulacp --cov-branch --cov-report=term
+py -3.10 -m venv .venv-ci-tools
+.venv-ci-tools\Scripts\python.exe -m pip --isolated install "uv>=0.13.7"
+.venv-ci-tools\Scripts\uv.exe venv --no-config --python 3.10 .venv
+.venv-ci-tools\Scripts\uv.exe pip install --no-config --python .venv\Scripts\python.exe --resolution lowest-direct -r requirements-dev.txt
+$env:PYTHONPATH = "src"
+.venv\Scripts\python.exe -m pytest tests/ -W error -m "not integration" -q
 ```
 
-Select the isolated executable explicitly instead of an old global uv. Ubuntu
-needs the interpreter's venv/ensurepip support; a managed Python is also suitable.
-These tooling environments are separate from provider login profiles;
-`.venv-ci-tools/` is excluded from repository inputs.
-
-CI checks lock freshness before frozen synchronization. Its full-marker audit
-uses `python tools/audit_lock.py`, with `pip-audit==2.10.1` installed in that
-interpreter. It audits every locked registry package/version, including alternate
-OS/Python branches and multiple versions of one package; an incomplete response,
-unsupported source, audit failure or vulnerability fails the check. Audit
-subprocesses use explicit `stdout` and task-owned temporary caches, while
-minimum-stack audits also reject skipped dependencies.
+Record the interpreter, platform and tested dependency versions in the
+validation receipt. Keep test tools and provider profiles in separate
+environments.
 
 Repository hooks use the separate Python >=3.11
-[hook environment](CONTRIBUTING.md#repository-hook-environment). `make check`
-runs lint, type, and security checks; it does not run tests, hooks, audits, or a
-build. The guarded build requires a nonexistent output path and never removes
+[hook environment](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING.md#repository-hook-environment) ([简体中文](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING_CN.md#%E7%8B%AC%E7%AB%8B%E4%BB%93%E5%BA%93-hook-%E7%8E%AF%E5%A2%83)). `make check`
+runs lint, type, and security checks. On Windows, use Git Bash or WSL with
+`make` available, or run the individual checks above in native PowerShell.
+Report tests, hooks, audits, and builds separately. The guarded build requires
+a nonexistent output path and never removes
 older artifacts; select another path for a later build.
 
 The CI badge links to GitHub Actions, not a receipt for this checkout or a local
@@ -1188,7 +1296,7 @@ share only reviewed, redacted counts, categories and hashes.
 
 Source tests select this checkout's `src` through `tests/conftest.py`; they do
 not by themselves validate an installed wheel. See the
-[release identity checklist](CONTRIBUTING.md#release-identity-and-privacy) for
+[release identity checklist](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING.md#release-identity-and-privacy) ([简体中文](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING_CN.md#%E5%8F%91%E5%B8%83%E8%BA%AB%E4%BB%BD%E4%B8%8E%E9%9A%90%E7%A7%81)) for
 distribution hashes, a clean-install check, and privacy review. Do not overwrite
 an existing output directory or upload `dist/*` indiscriminately.
 
@@ -1196,11 +1304,11 @@ an existing output directory or upload `dist/*` indiscriminately.
 
 | Document | Purpose |
 |----------|---------|
-| [CHANGELOG.md](CHANGELOG.md) | Release history and behavioral changes |
-| [SECURITY.md](SECURITY.md) | Security policy and vulnerability reporting |
-| [CONTRIBUTING.md](CONTRIBUTING.md) / [CONTRIBUTING_CN.md](CONTRIBUTING_CN.md) | Contribution workflow |
-| [GOVERNANCE.md](GOVERNANCE.md) | Project governance and decision-making |
-| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Community standards |
+| [CHANGELOG.md](https://github.com/AIXP-Labs/SoulACP/blob/main/CHANGELOG.md) | Release history and behavioral changes |
+| [SECURITY.md](https://github.com/AIXP-Labs/SoulACP/blob/main/SECURITY.md) | Security policy and vulnerability reporting |
+| [CONTRIBUTING.md](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING.md) / [CONTRIBUTING_CN.md](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING_CN.md) | Contribution workflow |
+| [GOVERNANCE.md](https://github.com/AIXP-Labs/SoulACP/blob/main/GOVERNANCE.md) | Project governance and decision-making |
+| [CODE_OF_CONDUCT.md](https://github.com/AIXP-Labs/SoulACP/blob/main/CODE_OF_CONDUCT.md) | Community standards |
 
 ## AIXP Labs [aixp.dev](https://aixp.dev)
 
@@ -1225,24 +1333,24 @@ AIXP Labs develops and maintains the following core projects:
 | [SoulSkill](https://soulskill.dev) | AISP skill reference library & multi-CLI plugin distribution | soulskill.dev |
 | [SoulAgent](https://soulagent.dev) | Drop-in AI agent invoked directly by any CLI / SDK / IDE | soulagent.dev |
 | [SoulBot](https://soulbot.dev) | AI agent runtime & orchestration framework (scheduling, agent-spawn, inter-agent comms) | soulbot.dev |
-| [SoulRun](https://soulrun.dev) | AISOP execution engine as one call — runs AIAP programs and AISP skills for any host | soulrun.dev |
+| [SoulRun](https://soulrun.dev) | Runs AIAP programs and AISP skills for host applications | soulrun.dev |
 | [SoulACP](https://soulacp.dev) | Adapter library — bridging CLI tools and LLM providers **(this project)** | soulacp.dev |
 
 ---
 
 ## ⚠️ Disclaimer
 
-This software is **experimental** and provided for **research and educational purposes only**. Not intended for production use. Use at your own risk. The authors assume no liability for any damages arising from the use of this software. See [LICENSE](LICENSE) for full terms (Apache 2.0).
+This software is **experimental** and provided for **research and educational purposes only**. Not intended for production use. Use at your own risk. The authors assume no liability for any damages arising from the use of this software. See [LICENSE](https://github.com/AIXP-Labs/SoulACP/blob/main/LICENSE) for full terms (Apache 2.0).
 
 ---
 
 ## License
 
-[Apache License 2.0](LICENSE) - Copyright 2026 AIXP Labs AIXP.dev | SoulACP.dev
+[Apache License 2.0](https://github.com/AIXP-Labs/SoulACP/blob/main/LICENSE) - Copyright 2026 AIXP Labs AIXP.dev | SoulACP.dev
 
 ---
 
-Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.6. www.soulacp.dev
+Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.7. www.soulacp.dev
 
 <a id="alignment-philosophy"></a>
 

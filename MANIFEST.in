@@ -11,10 +11,16 @@ include .pre-commit-config.yaml
 include .github/pull_request_template.md
 include Makefile
 include requirements-dev.txt
-include requirements-min.txt
 include requirements-hooks.txt
-include uv.lock
-recursive-include .github *.yml
+include tools/sdist-inputs.txt
+include .github/dependabot.yml
+include .github/workflows/ci.yml
 recursive-include examples *.py
 recursive-include tests *.py
 recursive-include tools *.py
+prune evidence
+prune audit-evidence
+prune reports
+exclude uv.lock
+global-exclude .netrc _netrc .pypirc .credentials.json credentials.json auth.json sessions.json
+global-exclude *.key *.db *.sqlite *.sqlite3 *.log *.dpapi *.har *.pcap *.pcapng *.p12 *.pfx

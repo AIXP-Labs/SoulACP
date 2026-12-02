@@ -20,7 +20,7 @@ async def main():
         model="claude-acp/sonnet",
         session_store=store,
     ) as session:
-        # First request — creates new CLI session
+        # Create a session if there is no usable stored mapping for Alice.
         r1 = await session.query("Remember the number 42.", user_id="alice")
         print(f"Response 1: {r1[:100]}")
 
@@ -28,7 +28,7 @@ async def main():
         r2 = await session.query("What number did I ask you to remember?", user_id="alice")
         print(f"Response 2: {r2[:100]}")
 
-        # Different user — gets different CLI session
+        # Use Bob's own mapping, if available.
         r3 = await session.query("Hello!", user_id="bob")
         print(f"Response 3: {r3[:100]}")
 

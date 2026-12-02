@@ -1581,8 +1581,14 @@ async def test_authenticate_logout_and_session_close_are_capability_gated():
     assert client.available_commands == []
     assert client.is_pool_reusable is False
 
-    with pytest.raises(ACPUnsupportedCapabilityError, match="authentication method missing"):
-        await client.authenticate("missing")
+    unknown_method = "synthetic-private-auth-method"
+    previous_calls = calls.copy()
+    with pytest.raises(ACPUnsupportedCapabilityError, match="authentication method") as exc:
+        await client.authenticate(unknown_method)
+    assert unknown_method not in str(exc.value)
+    assert unknown_method not in repr(exc.value)
+    assert exc.value.capability == f"authentication method {unknown_method}"
+    assert calls == previous_calls
     client.agent_capabilities = {}
     with pytest.raises(ACPUnsupportedCapabilityError, match=r"auth\.logout"):
         await client.logout()

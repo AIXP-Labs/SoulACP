@@ -78,7 +78,7 @@ PROVIDERS = [
     ),
     pytest.param(
         "codex",
-        "codex-acp/gpt-5.5",
+        "codex-acp/default",
         find_codex_binary,
         id="codex",
         marks=pytest.mark.skipif(find_codex_binary() is None, reason="codex-acp not installed"),

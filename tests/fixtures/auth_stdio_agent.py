@@ -2,7 +2,6 @@
 
 import json
 import sys
-import time
 from pathlib import Path
 
 
@@ -28,7 +27,8 @@ def main():
             result = {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": methods}
         elif method == "authenticate":
             if scenario == "timeout":
-                time.sleep(30)
+                # Withhold the response while still accepting cooperative EOF.
+                continue
             if scenario == "disconnect":
                 return
             if scenario == "reject":

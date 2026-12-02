@@ -94,7 +94,7 @@ SoulACP follows Semantic Versioning:
 Pre-1.0 releases may refine APIs more quickly, but breaking changes still
 require explicit changelog and migration guidance.
 
-The current source target is **0.2.6**. A patch must preserve the documented
+The current source target is **0.2.7**. A patch must preserve the documented
 public API and safety policy. Source metadata, installed metadata, import
 location, distribution contents, and downstream lock files are separate
 identities to verify. Historical changelog entries retain their own versions;
@@ -147,9 +147,14 @@ published 0.2.4 files and historical acceptance records.
 The 0.2.6 source target includes the receive-ordered session-state correction,
 private-cause handling for cleanup failures, and repository dependency/ignore
 hardening. It retains the Python 3.10 floor, standard-library runtime core,
-public error types and permission policy. Frozen dependency CI is distinct from
-the floating interpreter matrix; local reproduction is distinct from a hosted
-run or publication. Preserve the earlier 0.2.5 candidate's historical records.
+public error types and permission policy. That release recorded frozen and floating dependency checks separately.
+Preserve the earlier 0.2.5 candidate's historical records.
+
+### 0.2.7 Dependency Policy
+
+Use dependency floors and audit the third-party packages installed in fresh
+validation environments. Record the resolved versions with the test evidence.
+Hosted CI and publication have their own receipts.
 
 ## Axiom 0
 
@@ -159,4 +164,4 @@ testable safety and compatibility contracts described above.
 
 ---
 
-Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.6. www.soulacp.dev
+Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.7. www.soulacp.dev

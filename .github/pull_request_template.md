@@ -16,9 +16,9 @@ please follow the discussion policy in [CONTRIBUTING.md](../CONTRIBUTING.md).
 ## Checklist
 
 - [ ] Tests added/updated
-- [ ] `make check` passes
+- [ ] `make check` or the documented equivalent static checks pass
 - [ ] Strict-warning unit tests and statement/branch coverage pass; existing skips and unrun integration tests are disclosed
-- [ ] Repository hooks run with the explicit Python >=3.11 tool environment; applicable dependency audits pass
+- [ ] Repository hooks run with the explicit Python >=3.11 tool environment; applicable dependency audits cover the installed third-party packages
 - [ ] Reviewed untracked files receive explicit hook coverage as well as tracked files
 - [ ] Both README languages and contribution guides updated where applicable
 - [ ] CHANGELOG updated

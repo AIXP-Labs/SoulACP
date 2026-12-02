@@ -6,7 +6,7 @@ Security fixes are applied to the latest released minor version and the
 current `main` branch. Users should reproduce reports against the newest
 available release before submitting them.
 
-The current checkout targets 0.2.6; a source version or changelog date is not a
+The current checkout targets 0.2.7; a source version or changelog date is not a
 publication receipt. Identify the actual installed distribution and source or
 artifact revision in a report. Reproductions should use synthetic inputs rather
 than real credentials or private session data.
@@ -59,18 +59,31 @@ system sandbox. `FSService` resolves its own file operations under configured
 roots, but this is best-effort containment under stable filesystem topology,
 not race-resistant protection against concurrent symlink or reparse-point
 replacement. An agent or terminal subprocess runs with the permissions of the
-current OS account. Native ACP disconnect also attempts descendant cleanup via
-a separate POSIX process group or a Windows descendant snapshot with parent-chain
-checks. Escaped groups, process/PID races, and access failures prevent a general
-whole-tree guarantee; sending a signal or logging an attempt does not prove
-that every process exited. TerminalService and legacy Cursor retain their own
-direct-child cleanup contracts. Use an OS job, container, or equivalent isolation
-when descendant-process cleanup must be guaranteed.
-An empty Windows descendant snapshot, including a snapshot taken after the
-CLI exited, must not be interpreted as proof that no tools remain alive.
-`ACP_AUTO_APPROVE=true` automatically selects an allow option when
-available; use `false` for untrusted workspaces and configure the provider
-CLI's own sandbox and permission policy.
+current OS account. Standard Windows Claude and Codex adapters close stdin and
+wait for the same direct process. A close timeout preserves the process and
+its reservation. Outstanding Host terminals retain their ownership until
+cleanup can proceed. Other native cleanup paths can attempt a POSIX process
+group or a Windows descendant snapshot. Detached children, process races and
+access restrictions limit those observations. Use isolation with its own
+descendant tracking when whole-tree cleanup is required.
+
+When no explicit permission handler is configured, `ACP_AUTO_APPROVE=true`
+prefers typed `allow_once` then `allow_always` options. With `false`, it prefers
+`reject_once` then `reject_always`. If every option in a valid legacy request
+omits `kind`, automatic approval selects the first valid option ID. When no
+compatible option is available, including legacy ID-only requests with automatic
+approval off, selection returns `-32602`. With a handler, its request-bound
+decision takes precedence. A valid legacy ID-only request is cancelled before
+the handler runs. An invalid decision, handler failure or timeout also cancels
+the request. Configure the provider's sandbox separately.
+
+For recognized Codex MCP calls, SoulACP checks the verified call context
+before invoking the application handler or applying automatic selection.
+Missing or invalid context cancels the request. JSON arguments must match
+by exact type and value. If a new call would exceed the 64-ID limit on the
+current transport, unclassified IDs also require verified context. IDs
+already recorded as ordinary calls follow existing selection rules for
+requests without an MCP approval marker.
 
 ACP permission-option selection is not an end user's business authorization.
 Permission requests outside an active prompt turn, including requests queued
@@ -83,10 +96,9 @@ requested range; existing character, byte, line and containment limits remain.
 Applications must implement their own human decision gates; SoulACP does not
 infer consent from a prompt, a model response, or a successful permission RPC.
 
-`auto_approve_permissions=False` controls selection for
-`session/request_permission`; it does not globally disable `fs/*` or
-`terminal/*` host services. Their configured-root, schema and resource checks
-are separate from permission-option selection. The built-in services do not
+Without an explicit handler, `auto_approve_permissions=False` controls
+selection for `session/request_permission`. The `fs/*` and `terminal/*` host
+services apply their own configured-root, schema and resource checks. The built-in services do not
 provide a per-path human approval list for sensitive configuration files.
 Applications needing that policy must enforce it through their host/provider
 integration and OS isolation; do not treat this flag as filesystem read-only mode.
@@ -214,4 +226,4 @@ mitigation is available.
 
 ---
 
-Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.6. www.soulacp.dev
+Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.7. www.soulacp.dev

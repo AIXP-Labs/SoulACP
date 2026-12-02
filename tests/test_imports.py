@@ -106,10 +106,7 @@ def test_release_version_is_consistent_across_owned_metadata():
     root = _project_root()
     version = soulacp.__version__
 
-    with (root / "uv.lock").open("rb") as stream:
-        lock = tomli.load(stream)
-    locked_versions = [package["version"] for package in lock["package"] if package.get("name") == "soulacp"]
-    assert locked_versions == [version]
+    assert _project_metadata()["version"] == version
 
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     _assert_changelog_release_structure(changelog, version)
@@ -212,18 +209,7 @@ def test_development_requirement_manifests_are_synchronized():
         for line in (_project_root() / "requirements-dev.txt").read_text(encoding="utf-8").splitlines()
         if line and not line.startswith("#")
     ]
-    minimum_lines = [
-        line
-        for line in (_project_root() / "requirements-min.txt").read_text(encoding="utf-8").splitlines()
-        if line and not line.startswith("#")
-    ]
-
     assert requirement_lines == project_dev
-    assert all(">=" in requirement for requirement in project_dev)
-    assert all("==" in requirement for requirement in minimum_lines)
-    assert [requirement.split(">=", 1)[0] for requirement in project_dev] == [
-        requirement.split("==", 1)[0] for requirement in minimum_lines
-    ]
 
 
 def test_resolve_client_class():

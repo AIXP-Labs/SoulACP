@@ -13,12 +13,14 @@ import os
 import sys
 import time
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import Any, ClassVar, cast
 
 from soulacp._async import wait_for_owned
+from soulacp._graceful import OwnedProcessEOF
 from soulacp._json import strict_json_loads
 from soulacp.config import (
     ACPConfig,
@@ -41,6 +43,16 @@ from soulacp.errors import (
     ACPResponseError,
     ACPStreamTimeoutError,
     ACPUnsupportedCapabilityError,
+)
+from soulacp.permissions import (
+    PermissionContext,
+    PermissionDecision,
+    PermissionRequest,
+    _freeze_permission_params,
+    _is_async_permission_handler,
+    _permission_request,
+    _permission_result,
+    _same_frozen_permission_value,
 )
 from soulacp.privacy import _bind_private_cause, _raise_private_cause, exception_summary, sensitive_logging_enabled
 from soulacp.services.fs_service import (
@@ -220,6 +232,7 @@ _STREAM_ACTIVITY = object()
 MAX_RESPONSE_CHARS = 10 * 1024 * 1024
 MAX_RESPONSE_CHUNKS = 65_536
 MAX_HOST_REQUEST_TASKS = 64
+MAX_PERMISSION_HANDLER_TASKS = 16
 MAX_TERMINAL_WAIT_REQUESTS = 32
 MAX_STDERR_LINE_CHARS = 64 * 1024
 RPC_PROCESS_POLL_INTERVAL = 0.1
@@ -262,9 +275,35 @@ class _RPCLifecycle:
 
 
 @dataclass(slots=True)
+class _PermissionOriginEntry:
+    tool_call_id: str
+    raw_input: Mapping[str, Any] = dataclass_field(repr=False)
+    valid: bool = True
+    claimed: bool = False
+    request_id: int | str | None = None
+    context: PermissionContext | None = dataclass_field(default=None, repr=False)
+    request: PermissionRequest | None = dataclass_field(default=None, repr=False)
+    request_token: object | None = dataclass_field(default=None, repr=False)
+
+
+@dataclass(slots=True)
 class _PermissionTurnState:
     cancelled: bool = False
     active: bool = False
+    origin_transport: Any = dataclass_field(default=None, repr=False)
+    origin_session_id: str | None = dataclass_field(default=None, repr=False)
+    origin_session_generation: int | None = None
+    origin_prompt_id: int | None = None
+    origin_lifecycle: _RPCLifecycle | None = dataclass_field(default=None, repr=False)
+    origin_invalid: bool = False
+    origins: dict[str, _PermissionOriginEntry] = dataclass_field(default_factory=dict, repr=False)
+    origin_claims: dict[int | str | None, _PermissionOriginEntry] = dataclass_field(default_factory=dict, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _PermissionRequestState:
+    turn: _PermissionTurnState
+    context_required: bool
 
 
 def _encode_json_line(payload: dict[str, Any]) -> bytes:
@@ -592,6 +631,8 @@ class ACPClientBase(ABC):
     session_usage: dict[str, Any] | None
     available_commands: list[dict[str, Any]]
 
+    _WINDOWS_DIRECT_EOF_TIMEOUT: ClassVar[float | None] = None
+
     # Method alias → (service_type, action) routing table
     METHOD_MAP: ClassVar[dict[str, tuple[str, str]]] = {
         # File system
@@ -620,6 +661,15 @@ class ACPClientBase(ABC):
         self._explicit_auth_attempted = False
         self._explicit_auth_succeeded = False
         self.process: asyncio.subprocess.Process | None = None
+        base_cleanup = (
+            type(self)._disconnect_locked is ACPClientBase._disconnect_locked
+            and type(self)._reap_disconnected_transport is ACPClientBase._reap_disconnected_transport
+            and type(self)._close_host_services is ACPClientBase._close_host_services
+        )
+        self._direct_eof_timeout = (
+            self._WINDOWS_DIRECT_EOF_TIMEOUT if sys.platform == "win32" and base_cleanup else None
+        )
+        self._direct_eof: OwnedProcessEOF | None = None
         self._command_identity: str | None = None
         self._session_id: str | None = None
         self.agent_capabilities: dict[str, Any] = {}
@@ -650,7 +700,13 @@ class ACPClientBase(ABC):
         self._activity_queued = False
         self._query_lock = asyncio.Lock()
         self._permission_turn = _PermissionTurnState()
-        self._permission_request_turns: dict[int | str | None, _PermissionTurnState] = {}
+        self._permission_origin_scope: tuple[Any, int, str] | None = None
+        self._permission_origin_seen: dict[str, bool] = {}
+        self._permission_origin_blocked = False
+        self._permission_request_states: dict[int | str | None, _PermissionRequestState] = {}
+        # Retain timed-out/cancel-resistant application callbacks until they
+        # actually finish, including across turns and reconnects.
+        self._permission_handler_tasks: dict[asyncio.Task[Any], tuple[_PermissionTurnState, asyncio.Event]] = {}
         self._connect_lock = asyncio.Lock()
         self._disconnect_lock = asyncio.Lock()
         self._disconnect_task: asyncio.Task[None] | None = None
@@ -702,6 +758,8 @@ class ACPClientBase(ABC):
 
     @session_id.setter
     def session_id(self, value: str | None) -> None:
+        if value != self._session_id:
+            self._invalidate_permission_contexts(self._permission_turn)
         self._session_id = value
 
     @property
@@ -762,6 +820,8 @@ class ACPClientBase(ABC):
             raise RuntimeError("ACP client is already connected")
         if self._async_spawn_task is not None:
             raise RuntimeError("ACP subprocess spawn cleanup is still pending")
+        if self._direct_eof_timeout is not None and (self.process is not None or self._direct_eof is not None):
+            raise RuntimeError("ACP direct subprocess cleanup is still pending")
         if self.process is not None:
             await self._disconnect_without_connect_lock()
         try:
@@ -811,7 +871,7 @@ class ACPClientBase(ABC):
         if self.config.extra_env:
             update_subprocess_environment(env, self.config.extra_env)
 
-        self.process = await self._spawn_async_subprocess(cmd, env)
+        self._bind_direct_process(await self._spawn_async_subprocess(cmd, env))
         self._connected = True
         self._last_used = time.monotonic()
 
@@ -828,6 +888,13 @@ class ACPClientBase(ABC):
         if not isinstance(self.session_id, str) or not self.session_id:
             raise ACPProtocolError("ACP initialization did not establish a non-empty sessionId")
         logger.info("ACP session established")
+
+    def _bind_direct_process(self, process: asyncio.subprocess.Process) -> None:
+        if self._direct_eof is not None:
+            raise RuntimeError("ACP direct subprocess ownership is already bound")
+        self.process = process
+        if self._direct_eof_timeout is not None:
+            self._direct_eof = OwnedProcessEOF(process)
 
     async def _spawn_async_subprocess(
         self,
@@ -886,8 +953,8 @@ class ACPClientBase(ABC):
                 self._async_spawn_cleanup_task = None
             return
 
-        self.process = process
         try:
+            self._bind_direct_process(process)
             await self._disconnect_without_connect_lock()
         except BaseException as exc:
             # Keep ``self.process`` on failure so a pool-owned disconnect can
@@ -903,6 +970,7 @@ class ACPClientBase(ABC):
     def _reset_protocol_state(self) -> None:
         """Clear metadata owned by a previous logical transport."""
         self._retire_rpc_lifecycles()
+        self._cancel_permission_handlers()
         self.session_id = None
         self.agent_capabilities = {}
         self.agent_info = None
@@ -918,6 +986,7 @@ class ACPClientBase(ABC):
 
     def _clear_session_state(self) -> None:
         """Clear metadata owned by the current logical session."""
+        self._invalidate_permission_contexts(self._permission_turn)
         self._session_state_generation += 1
         self.session_config_options = []
         self.session_mode_state = None
@@ -928,7 +997,383 @@ class ACPClientBase(ABC):
     def _begin_permission_turn(self) -> None:
         # Queued requests retain the old object's cancellation state.
         self._permission_turn.active = False
+        self._invalidate_permission_contexts(self._permission_turn)
+        self._cancel_permission_handlers(self._permission_turn)
         self._permission_turn = _PermissionTurnState(active=True)
+
+    @staticmethod
+    def _invalidate_permission_contexts(turn: _PermissionTurnState) -> None:
+        turn.origin_invalid = True
+        for entry in turn.origins.values():
+            entry.valid = False
+            entry.request = None
+            entry.request_token = None
+            entry.context = None
+        turn.origins.clear()
+        turn.origin_claims.clear()
+
+    def _bind_permission_origin_prompt(self, mid: int, lifecycle: _RPCLifecycle, params: dict, transport: Any) -> None:
+        """Called only after stdin.write succeeded, before yielding to readers."""
+        turn = self._permission_turn
+        session_id = params.get("sessionId")
+        if (
+            self.config.provider != "codex"
+            or self._auth_provider != "codex"
+            or not turn.active
+            or turn.cancelled
+            or turn.origin_invalid
+            or self._session_transition_active
+            or not self.is_connected
+            or transport is not self.process
+            or type(session_id) is not str
+            or not session_id
+            or session_id != self.session_id
+        ):
+            return
+        if turn.origin_prompt_id is not None:
+            self._invalidate_permission_contexts(turn)
+            return
+        scope = self._permission_origin_scope
+        if scope is None or scope[0] is not transport:
+            self._permission_origin_seen.clear()
+            self._permission_origin_blocked = False
+        self._permission_origin_scope = (transport, self._session_state_generation, session_id)
+        turn.origin_transport = transport
+        turn.origin_session_id = session_id
+        turn.origin_session_generation = self._session_state_generation
+        turn.origin_prompt_id = mid
+        turn.origin_lifecycle = lifecycle
+
+    def _permission_origin_current(self, turn: _PermissionTurnState) -> bool:
+        mid = turn.origin_prompt_id
+        lifecycle = turn.origin_lifecycle
+        pending = self._pending.get(mid) if mid is not None else None
+        return bool(
+            self.config.provider == "codex"
+            and self._auth_provider == "codex"
+            and turn is self._permission_turn
+            and turn.active
+            and not turn.cancelled
+            and not turn.origin_invalid
+            and not self._permission_origin_blocked
+            and self.is_connected
+            and self.process is turn.origin_transport
+            and not self._session_transition_active
+            and type(turn.origin_session_id) is str
+            and bool(turn.origin_session_id)
+            and self.session_id == turn.origin_session_id
+            and self._session_state_generation == turn.origin_session_generation
+            and mid is not None
+            and lifecycle is not None
+            and self._rpc_lifecycles.get(mid) is lifecycle
+            and not lifecycle.abandoned
+            and not lifecycle.finished
+            and not lifecycle.applied
+            and self._inflight.get(mid, (None,))[0] == "session/prompt"
+            and pending is not None
+            and not pending.done()
+        )
+
+    @staticmethod
+    def _permission_origin_input(value: Any) -> Mapping[str, Any]:
+        if type(value) is not dict or set(value) != {"server", "tool", "arguments"}:
+            raise ValueError("Invalid permission activity shape")
+        if (
+            type(value["server"]) is not str
+            or not value["server"]
+            or type(value["tool"]) is not str
+            or not value["tool"]
+            or type(value["arguments"]) is not dict
+        ):
+            raise ValueError("Invalid permission activity fields")
+        return _freeze_permission_params(value)
+
+    def _observe_permission_origin(self, params: dict, update: dict) -> None:
+        """Freeze validated live activity before any application callback runs."""
+        turn = self._permission_turn
+        if not self._permission_origin_current(turn) or params.get("sessionId") != self.session_id:
+            return
+        kind = update.get("sessionUpdate")
+        if kind not in {"tool_call", "tool_call_update"}:
+            return
+        call_id = update.get("toolCallId")
+        if type(call_id) is not str or not call_id:
+            return
+        try:
+            _freeze_permission_params({"toolCallId": call_id})
+        except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+            return
+        entry = turn.origins.get(call_id)
+        if kind == "tool_call":
+            meta = update.get("_meta")
+            is_mcp = type(meta) is dict and meta.get("is_mcp_tool_call") is True
+            if call_id in self._permission_origin_seen:
+                if is_mcp:
+                    self._permission_origin_seen[call_id] = True
+                if entry is not None:
+                    entry.valid = False
+                return
+            if len(self._permission_origin_seen) >= MAX_HOST_REQUEST_TASKS:
+                self._permission_origin_blocked = True
+                self._invalidate_permission_contexts(turn)
+                return
+            self._permission_origin_seen[call_id] = is_mcp
+            if not is_mcp or update.get("kind") != "execute" or update.get("status") not in {"pending", "in_progress"}:
+                return
+            try:
+                frozen = self._permission_origin_input(update.get("rawInput"))
+            except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+                return
+            turn.origins[call_id] = _PermissionOriginEntry(call_id, frozen)
+        elif entry is not None:
+            meta = update.get("_meta")
+            if (
+                update.get("status") in {"completed", "failed"}
+                or ("kind" in update and update["kind"] != "execute")
+                or (type(meta) is dict and "is_mcp_tool_call" in meta and meta["is_mcp_tool_call"] is not True)
+            ):
+                entry.valid = False
+            if "rawInput" in update:
+                try:
+                    if not _same_frozen_permission_value(
+                        self._permission_origin_input(update["rawInput"]), entry.raw_input
+                    ):
+                        entry.valid = False
+                except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+                    entry.valid = False
+
+    @staticmethod
+    def _has_mcp_approval_marker(params: dict) -> bool:
+        meta = params.get("_meta")
+        return type(meta) is dict and meta.get("is_mcp_tool_approval") is True
+
+    def _requires_permission_context(self, params: dict, request_state: _PermissionRequestState | None = None) -> bool:
+        if request_state is not None and request_state.context_required:
+            return True
+        if self._auth_provider != "codex":
+            return False
+        if self._has_mcp_approval_marker(params):
+            return True
+        # An observed MCP ID on this transport stays subject to the context gate.
+        # Saturation also prevents classifying unrecorded IDs as ordinary.
+        scope = self._permission_origin_scope
+        call = params.get("toolCall")
+        call_id = call.get("toolCallId") if type(call) is dict else None
+        return (
+            scope is not None
+            and scope[0] is self.process
+            and type(call_id) is str
+            and self._permission_origin_seen.get(call_id, self._permission_origin_blocked)
+        )
+
+    def _claim_permission_context(self, mid: int | str | None, params: dict, turn: _PermissionTurnState) -> None:
+        """Consume the exact activity in receive order, before create_task."""
+        call = cast("dict[str, Any]", params.get("toolCall"))
+        call_id = call.get("toolCallId") if type(call) is dict else None
+        entry = turn.origins.get(call_id) if type(call_id) is str else None
+        if entry is None:
+            return
+        if entry.claimed:
+            entry.valid = False
+            return
+        entry.claimed = True
+        if (
+            not entry.valid
+            or not self._permission_origin_current(turn)
+            or not self._has_mcp_approval_marker(params)
+            or params.get("sessionId") != turn.origin_session_id
+            or call.get("kind") != "execute"
+            or call.get("status") != "pending"
+        ):
+            entry.valid = False
+            return
+        if "rawInput" in call:
+            try:
+                if not _same_frozen_permission_value(self._permission_origin_input(call["rawInput"]), entry.raw_input):
+                    entry.valid = False
+                    return
+            except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+                entry.valid = False
+                return
+        entry.request_id = mid
+        entry.context = PermissionContext(
+            "codex",
+            cast(str, turn.origin_session_id),
+            cast(str, call_id),
+            entry.raw_input["server"],
+            entry.raw_input["tool"],
+            entry.raw_input["arguments"],
+        )
+        turn.origin_claims[mid] = entry
+
+    def validate_permission_context(self, request: PermissionRequest) -> bool:
+        """True only for this live client's internally minted request context."""
+        if type(request) is not PermissionRequest or type(request.context) is not PermissionContext:
+            return False
+        turn = self._permission_turn
+        context = request.context
+        if any(
+            type(value) is not str
+            for value in (
+                context.provider,
+                context.session_id,
+                context.tool_call_id,
+                context.server_name,
+                context.tool_name,
+            )
+        ):
+            return False
+        entry = turn.origins.get(context.tool_call_id)
+        request_state = self._permission_request_states.get(entry.request_id) if entry is not None else None
+        return bool(
+            self._permission_origin_current(turn)
+            and entry is not None
+            and entry.valid
+            and entry.claimed
+            and entry.context is context
+            and entry.request is request
+            and entry.request_token is request._request_token
+            and turn.origin_claims.get(entry.request_id) is entry
+            and request_state is not None
+            and request_state.turn is turn
+            and context.provider == "codex"
+            and context.session_id == self.session_id
+            and request.session_id == context.session_id
+            and request.tool_call.get("toolCallId") == context.tool_call_id
+            and request.metadata.get("is_mcp_tool_approval") is True
+            and context.server_name == entry.raw_input["server"]
+            and context.tool_name == entry.raw_input["tool"]
+            and context.arguments is entry.raw_input["arguments"]
+        )
+
+    @staticmethod
+    def _release_permission_context(turn: _PermissionTurnState, mid: int | str | None) -> None:
+        entry = turn.origin_claims.pop(mid, None)
+        if entry is not None:
+            entry.valid = False
+            entry.request = None
+            entry.request_token = None
+            entry.context = None
+            if turn.origins.get(entry.tool_call_id) is entry:
+                turn.origins.pop(entry.tool_call_id)
+
+    def _cancel_permission_handlers(self, turn: _PermissionTurnState | None = None) -> None:
+        for task, (owner, stopped) in list(self._permission_handler_tasks.items()):
+            if turn is None or owner is turn:
+                stopped.set()
+                task.cancel()
+
+    def _permission_handler_done(self, task: asyncio.Task[Any]) -> None:
+        self._permission_handler_tasks.pop(task, None)
+        # Neither callback repr nor exceptions are diagnostic payloads, even
+        # when sensitive logging has explicitly been enabled elsewhere.
+        with suppress(BaseException):
+            task.exception()
+
+    async def _handle_permission_with_policy(
+        self, mid: int | str | None, params: dict, turn: _PermissionTurnState, *, legacy: bool
+    ) -> None:
+        config = self.config
+        handler = config.permission_handler
+        transport, generation, session_id = self.process, self._session_state_generation, self.session_id
+        owner = self._request_tasks_by_id.get(mid)
+        result: dict[str, Any] = {"outcome": {"outcome": "cancelled"}}
+        request: PermissionRequest | None = None
+        request_state = self._permission_request_states.get(mid)
+
+        def current(*, check_context: bool = True) -> bool:
+            return (
+                self._connected
+                and self.process is transport
+                and self.session_id == session_id
+                and params.get("sessionId") == session_id
+                and isinstance(session_id, str)
+                and bool(session_id)
+                and self._session_state_generation == generation
+                and turn is self._permission_turn
+                and turn.active
+                and not turn.cancelled
+                and self._permission_request_states.get(mid) is request_state
+                and self.config is config
+                and self.config.permission_handler is handler
+                and (
+                    not check_context
+                    or not self._requires_permission_context(params, request_state)
+                    or (request is not None and self.validate_permission_context(request))
+                )
+            )
+
+        task = None
+        stop_waiter = None
+        expires_at = None
+        loop = asyncio.get_running_loop()
+        if (
+            not legacy
+            and current(check_context=False)
+            and len(self._permission_handler_tasks) < MAX_PERMISSION_HANDLER_TASKS
+        ):
+            try:
+                if not _is_async_permission_handler(handler):
+                    raise ValueError("Invalid permission handler")
+                timeout = config.permission_handler_timeout
+                if type(timeout) not in (int, float) or not _is_finite_number(timeout) or not 0 < timeout <= 300:
+                    raise ValueError("Invalid permission deadline")
+                entry = turn.origin_claims.get(mid)
+                context = (
+                    entry.context
+                    if entry is not None and entry.valid and self._permission_origin_current(turn)
+                    else None
+                )
+                request = _permission_request(params, context=context)
+                if context is not None:
+                    cast("_PermissionOriginEntry", entry).request = request
+                    cast("_PermissionOriginEntry", entry).request_token = request._request_token
+                if self._requires_permission_context(params, request_state) and not self.validate_permission_context(
+                    request
+                ):
+                    raise ValueError("Permission activity is not current")
+                stopped = asyncio.Event()
+                task = asyncio.create_task(
+                    cast("Callable[[PermissionRequest], Coroutine[Any, Any, PermissionDecision]]", handler)(request)
+                )
+                self._permission_handler_tasks[task] = (turn, stopped)
+                task.add_done_callback(self._permission_handler_done)
+                stop_waiter = asyncio.create_task(stopped.wait())
+                wait_budget = min(timeout, config.timeout_prompt)
+                expires_at = loop.time() + wait_budget
+                done, _pending = await asyncio.wait(
+                    {task, stop_waiter}, timeout=wait_budget, return_when=asyncio.FIRST_COMPLETED
+                )
+                if task in done and not stopped.is_set() and loop.time() < expires_at:
+                    try:
+                        result = _permission_result(request, task.result())
+                    except BaseException:
+                        logger.debug("Permission handler failed closed")
+                else:
+                    task.cancel()
+            except asyncio.CancelledError:
+                if task is not None:
+                    task.cancel()
+                raise
+            except Exception:
+                if task is not None:
+                    task.cancel()
+                logger.debug("Permission handler failed closed")
+            finally:
+                if stop_waiter is not None:
+                    stop_waiter.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await stop_waiter
+
+        # Never reply to an old transport, or to a reused request ID now owned
+        # by somebody else. A stale turn on the same transport is cancelled.
+        if not self._connected or self.process is not transport:
+            return
+        if owner is not None and self._request_tasks_by_id.get(mid) is not owner:
+            return
+        if not current() or (expires_at is not None and loop.time() >= expires_at):
+            result = {"outcome": {"outcome": "cancelled"}}
+        await self._send_host_result(mid, result)
 
     def _snapshot_session_state(self) -> _SessionStateSnapshot:
         return _SessionStateSnapshot(
@@ -941,6 +1386,7 @@ class ACPClientBase(ABC):
         )
 
     def _restore_session_state(self, snapshot: _SessionStateSnapshot) -> None:
+        self._invalidate_permission_contexts(self._permission_turn)
         self._session_state_generation += 1
         self.session_id = snapshot.session_id
         self.session_config_options = snapshot.config_options
@@ -977,7 +1423,9 @@ class ACPClientBase(ABC):
             raise ValueError("method_id must be a non-empty string")
         _require_valid_unicode(method_id, "method_id")
         if method_id not in {method.get("id") for method in self.auth_methods if isinstance(method, dict)}:
-            raise ACPUnsupportedCapabilityError(f"authentication method {method_id}")
+            raise ACPUnsupportedCapabilityError(
+                f"authentication method {method_id}", public_capability="authentication method"
+            )
         result = await self._rpc(
             "authenticate",
             {"methodId": method_id},
@@ -1266,6 +1714,8 @@ class ACPClientBase(ABC):
             ) from exc
         finally:
             permission_turn.active = False
+            self._invalidate_permission_contexts(permission_turn)
+            self._cancel_permission_handlers(permission_turn)
             self._last_used = time.monotonic()
 
     async def query_stream(self, prompt: str) -> AsyncGenerator[str, None]:
@@ -1347,6 +1797,8 @@ class ACPClientBase(ABC):
                     self._stream_queue.put_nowait(None)
             finally:
                 permission_turn.active = False
+                self._invalidate_permission_contexts(permission_turn)
+                self._cancel_permission_handlers(permission_turn)
 
         send_task = asyncio.create_task(_send())
         completed = False
@@ -2068,6 +2520,8 @@ class ACPClientBase(ABC):
             return
         self._permission_turn.cancelled = True
         self._permission_turn.active = False
+        self._invalidate_permission_contexts(self._permission_turn)
+        self._cancel_permission_handlers(self._permission_turn)
         try:
             await wait_for_owned(
                 self._send_notification(
@@ -2080,12 +2534,14 @@ class ACPClientBase(ABC):
             logger.debug("session/cancel notification failed: %s", exception_summary(e))
 
     async def disconnect(self) -> None:
-        """Terminate the CLI subprocess and cancel reader tasks.
+        """Disconnect the owned CLI and stop protocol readers.
 
-        Sends ``session/cancel`` first as a courtesy so the agent can
-        flush any in-flight work cleanly before the pipe closes.
+        The signal-based path first tries ``session/cancel``. Windows adapters
+        with graceful EOF close wait on the owned child after closing stdin.
         """
         self._permission_turn.active = False
+        self._invalidate_permission_contexts(self._permission_turn)
+        self._cancel_permission_handlers()
         task = self._disconnect_task
         if task is None or task.done():
             task = asyncio.create_task(self._run_disconnect())
@@ -2102,14 +2558,18 @@ class ACPClientBase(ABC):
             await self._disconnect_locked()
 
     async def _disconnect_locked(self) -> None:
-        # Record the CLI's tools before it is told to stop: the CLI exits on
-        # stdin EOF (and may on session/cancel), and a dead parent leaves no
-        # tree to walk. The recorded pids are terminated further down.
+        # The stock path snapshots the CLI's tools before cancellation or EOF,
+        # since their parent may exit before the tree walk.
         early_proc = self.process
+        direct_eof = self._direct_eof_timeout is not None
         descendants = (
-            _snapshot_descendants(early_proc.pid) if isinstance(early_proc, asyncio.subprocess.Process) else set()
+            _snapshot_descendants(early_proc.pid)
+            if not direct_eof and isinstance(early_proc, asyncio.subprocess.Process)
+            else set()
         )
-        if self._connected and self.session_id:
+        if direct_eof:
+            self._pool_reusable = False
+        elif self._connected and self.session_id:
             with suppress(Exception):
                 await asyncio.wait_for(self.cancel(), timeout=2.0)
 
@@ -2168,6 +2628,22 @@ class ACPClientBase(ABC):
         if spawn_cleanup_pending:
             raise RuntimeError("ACP subprocess spawn cleanup is still pending")
         if proc is None:
+            if self._direct_eof is not None:
+                raise RuntimeError("ACP direct subprocess ownership changed")
+            return
+
+        if self._direct_eof_timeout is not None:
+            closer = self._direct_eof
+            if closer is None or closer.process is not proc:
+                raise RuntimeError("ACP direct subprocess ownership changed")
+            await closer.wait(self._direct_eof_timeout)
+            if self.process is not proc or self._direct_eof is not closer:
+                raise RuntimeError("ACP direct subprocess ownership changed")
+            await closer.close_exited_transport()
+            if self.process is not proc or self._direct_eof is not closer:
+                raise RuntimeError("ACP direct subprocess ownership changed")
+            self.process = None
+            self._direct_eof = None
             return
 
         if proc.stdin and not proc.stdin.is_closing():
@@ -2248,6 +2724,9 @@ class ACPClientBase(ABC):
 
     async def _close_host_services(self) -> None:
         async with self._host_cleanup_lock:
+            if self._direct_eof_timeout is not None:
+                self._host_services_need_cleanup = True
+                self._terminal_service._seal_for_graceful_close()
             request_tasks = [task for task in self._request_tasks if task is not asyncio.current_task()]
             for task in request_tasks:
                 task.cancel()
@@ -2256,6 +2735,7 @@ class ACPClientBase(ABC):
                 await asyncio.gather(*request_tasks, return_exceptions=True)
             self._request_tasks.clear()
             self._request_tasks_by_id.clear()
+            self._permission_request_states.clear()
             self._request_reply_started.clear()
             self._terminal_wait_request_ids.clear()
             self._host_services_need_cleanup = False
@@ -2645,6 +3125,8 @@ class ACPClientBase(ABC):
                     self._explicit_auth_attempted = True
                     self._explicit_auth_succeeded = False
                 stdin.write(msg)
+                if method == "session/prompt":
+                    self._bind_permission_origin_prompt(mid, lifecycle, params, process)
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     raise asyncio.TimeoutError
@@ -2844,6 +3326,8 @@ class ACPClientBase(ABC):
                     len(self._stderr_buffer),
                 )
             self._connected = False
+            self._invalidate_permission_contexts(self._permission_turn)
+            self._cancel_permission_handlers()
             self._retire_rpc_lifecycles()
             pending_error = failure or ConnectionError("ACP disconnected")
             for fut in self._pending.values():
@@ -3000,8 +3484,8 @@ class ACPClientBase(ABC):
                 raise ACPProtocolError("JSON-RPC request id must be null, an int64, or a string")
             if request_id in self._request_tasks_by_id:
                 raise ACPProtocolError("duplicate in-flight JSON-RPC request id")
+            params = msg.get("params")
             if method == "session/request_permission" or method in self.METHOD_MAP:
-                params = msg.get("params")
                 request_session_id = params.get("sessionId") if isinstance(params, dict) else None
                 if not isinstance(request_session_id, str) or not request_session_id:
                     await self._send_error(request_id, -32602, f"{method} requires a non-empty sessionId")
@@ -3019,7 +3503,12 @@ class ACPClientBase(ABC):
                 await self._send_error(request_id, 10004, "Too many concurrent ACP host requests")
                 return
             if method == "session/request_permission":
-                self._permission_request_turns[request_id] = self._permission_turn
+                permission_params = cast("dict[str, Any]", params)
+                turn = self._permission_turn
+                self._permission_request_states[request_id] = _PermissionRequestState(
+                    turn, self._requires_permission_context(permission_params)
+                )
+                self._claim_permission_context(request_id, permission_params, turn)
             task = asyncio.create_task(self._run_request(msg))
             self._request_tasks.add(task)
             self._request_tasks_by_id[request_id] = task
@@ -3113,6 +3602,8 @@ class ACPClientBase(ABC):
                 finally:
                     if inflight_method == "session/prompt":
                         self._permission_turn.active = False
+                        self._invalidate_permission_contexts(self._permission_turn)
+                        self._cancel_permission_handlers(self._permission_turn)
                     self._pending.pop(mid, None)
                     self._inflight.pop(mid, None)
             return
@@ -3134,7 +3625,9 @@ class ACPClientBase(ABC):
         self._request_tasks.discard(task)
         if self._request_tasks_by_id.get(request_id) is task:
             self._request_tasks_by_id.pop(request_id, None)
-            self._permission_request_turns.pop(request_id, None)
+            request_state = self._permission_request_states.pop(request_id, None)
+            if request_state is not None:
+                self._release_permission_context(request_state.turn, request_id)
         self._request_reply_started.discard(request_id)
         self._terminal_wait_request_ids.discard(request_id)
         if not task.cancelled():
@@ -3182,6 +3675,7 @@ class ACPClientBase(ABC):
             raise ACPProtocolError("session/update requires a non-empty sessionUpdate type")
 
         validate_stable_session_update(update)
+        self._observe_permission_origin(params, update)
 
         # Every valid session update resets stream inactivity, including tool,
         # plan, and thought updates that do not contain text.
@@ -3383,9 +3877,25 @@ class ACPClientBase(ABC):
                     await self._send_host_error(mid, -32602, "Invalid permission request parameters")
                     return
 
-            turn = self._permission_request_turns.get(mid, self._permission_turn)
+            request_state = self._permission_request_states.get(mid)
+            turn = request_state.turn if request_state is not None else self._permission_turn
             if turn.cancelled or not turn.active:
                 await self._send_host_result(mid, {"outcome": {"outcome": "cancelled"}})
+                return
+
+            if self._requires_permission_context(params, request_state):
+                entry = turn.origin_claims.get(mid)
+                if (
+                    entry is None
+                    or not entry.valid
+                    or entry.context is None
+                    or not self._permission_origin_current(turn)
+                ):
+                    await self._send_host_result(mid, {"outcome": {"outcome": "cancelled"}})
+                    return
+
+            if self.config.permission_handler is not None:
+                await self._handle_permission_with_policy(mid, params, turn, legacy=legacy_id_only)
                 return
 
             preferred_kinds = (

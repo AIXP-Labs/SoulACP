@@ -3,22 +3,26 @@
 Run with: pytest --run-integration tests/test_integration_codex.py -v
 Skip if codex-acp not available.
 
-Auth: relies on whatever ``codex login`` has stored locally:
-  - ``codex login`` with ChatGPT account → uses ``gpt-5.5`` (example below)
-  - ``OPENAI_API_KEY`` env var → uses API-key auth (override model accordingly)
+Use the bridge's configured authentication: sign in with ``codex login`` for
+ChatGPT, or configure API-key authentication in the bridge. Setting an
+``OPENAI_API_KEY`` environment variable alone does not select API-key mode.
+
+General tests use ``codex-acp/default``. Set ``ACP_CODEX_TEST_MODEL`` to a
+concrete model ID advertised for the account to also check model selection.
 """
 
 import asyncio
+import os
 
 import pytest
 
 from soulacp.binary import find_codex_binary
 
 # Skip all tests if codex-acp CLI not installed.
-# Auth is handled implicitly by codex-acp via ~/.codex/auth.json or env var.
+# Codex uses the installed bridge's effective credentials.
 pytestmark = pytest.mark.skipif(
     find_codex_binary() is None,
-    reason='codex-acp not installed (npm install -g "@agentclientprotocol/codex-acp@>=2.5.0")',
+    reason='codex-acp not installed (npm install -g "@agentclientprotocol/codex-acp@>=2.13.0")',
 )
 
 
@@ -28,7 +32,7 @@ def config():
 
     return ACPConfig(
         provider="codex",
-        model="codex-acp/gpt-5.5",  # Compatibility baseline; availability depends on the account
+        model="codex-acp/default",
         timeout_connect=30,
         timeout_prompt=120,
     )
@@ -78,24 +82,37 @@ def test_multi_turn(config, client_class):
 
 
 def test_model_selection(client_class):
-    """Test that model can be set per-session (without editing ~/.codex/config.toml)."""
+    """Verify the model reported by the bridge after session setup."""
     from soulacp import ACPConfig, ACPConnectionPool
+
+    requested = os.environ.get("ACP_CODEX_TEST_MODEL", "").strip()
+    if not requested:
+        pytest.skip("Set ACP_CODEX_TEST_MODEL to enable explicit model selection")
+    model_id = requested.removeprefix("codex-acp/").strip()
+    if not model_id or model_id.lower() == "default":
+        pytest.fail("ACP_CODEX_TEST_MODEL must be a concrete model ID", pytrace=False)
 
     config = ACPConfig(
         provider="codex",
-        model="codex-acp/gpt-5.5",
+        model=f"codex-acp/{model_id}",
         timeout_connect=30,
-        timeout_prompt=60,
     )
 
     async def run():
         pool = ACPConnectionPool(config, client_class)
         try:
-            async with pool.acquire() as (client, session_id):
-                # If model selection works, this should respond.
-                # If model is invalid for current auth, error is raised.
-                response = await client.query("What model are you? Reply in ONE short sentence.")
-                assert len(response) > 0
+            async with pool.acquire() as (client, _):
+                options = [option for option in client.session_config_options if option.get("type") == "select"]
+                model_option = next((option for option in options if option.get("category") == "model"), None)
+                if model_option is None:
+                    model_option = next((option for option in options if option.get("id") in {"model", "models"}), None)
+                if model_option is None:
+                    pytest.fail("Codex bridge reported no model selection option", pytrace=False)
+                advertised = client._select_option_values(model_option["options"], config_id=model_option["id"])
+                if model_id not in advertised:
+                    pytest.fail("Codex bridge did not advertise ACP_CODEX_TEST_MODEL", pytrace=False)
+                if model_option["currentValue"] != model_id:
+                    pytest.fail("Codex bridge did not report ACP_CODEX_TEST_MODEL as selected", pytrace=False)
         finally:
             await pool.close_all()
 
@@ -198,7 +215,7 @@ def test_extra_args_reasoning_effort(client_class):
 
     config = ACPConfig(
         provider="codex",
-        model="codex-acp/gpt-5.5",
+        model="codex-acp/default",
         timeout_connect=30,
         timeout_prompt=60,
         extra_args=["-c", 'model_reasoning_effort="low"'],

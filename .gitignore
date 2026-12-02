@@ -11,6 +11,7 @@ build/
 .eggs/
 *.egg-link
 MANIFEST
+/uv.lock
 
 # Virtual environments
 .venv/
@@ -75,6 +76,16 @@ auth.json
 !tests/fixtures/sessions.json
 
 # Private diagnostics and credential bundles
+/evidence/
+/audit-evidence/
+/reports/
+.netrc
+_netrc
+credentials.json
+*.key
+*.sqlite
+*.sqlite3
+*.db
 *.dpapi
 *.har
 *.pcap

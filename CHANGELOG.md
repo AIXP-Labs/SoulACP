@@ -9,19 +9,62 @@ Entries preserve their recorded source scope. Historical candidate/deployment
 statements describe the state when those notes were written, not the present
 publication status; use exact source/artifact release receipts for that status.
 
-Publication status, verified 2026-11-02: [0.2.4 is published on PyPI](https://pypi.org/project/soulacp/0.2.4/).
-Historical candidate labels below are retained as recorded, not as the current
-publication status. The current source target is 0.2.6; its post-release
-compatibility, test and documentation changes are grouped below. The published
-0.2.4 archives remain unchanged.
+The current source version is 0.2.7. See the
+[PyPI release history](https://pypi.org/project/soulacp/#history) for published versions.
 
 ## [Unreleased]
 
 No changes yet.
 
-## [0.2.6] - Unreleased
+## [0.2.7] - 2026-12-02
 
-This is a local source candidate, not a GitHub or PyPI publication receipt.
+### Added
+
+- Add the async application permission handler and its response timeout. The
+  public request, option and decision types support request-bound one-shot
+  decisions. Invalid decisions, handler failures and timeouts cancel the
+  request. An explicit policy takes precedence over boolean auto-approval.
+- Provide a verifiable Codex MCP permission context tied to the current client,
+  session and exact tool call. Retain up to 64 distinct observed call identifiers
+  per transport. The calling application retains authorization.
+
+### Changed
+
+- Update installation hints to Claude Agent ACP >=0.114.0 and Codex ACP >=2.13.0.
+- Declare dependency floors and audit actual fresh CI resolutions. Record the
+  resolved versions with validation evidence and retire the project lock file.
+- Require `setuptools>=84.1.0` and `wheel>=0.48.0` for builds. Bind audited
+  builds to a reviewed source manifest and verify approved source archive
+  inputs by path, size, and SHA-256.
+- Document the Claude Agent ACP npm package's Node.js >=22 requirement, the
+  Windows PowerShell checks, and the scope of `make clean`, including `dist/`.
+- Use the provider default in Codex model examples. Explain when a session can
+  be restored and disable client-side automatic approval in API quick starts.
+
+### Security
+
+- Raise the optional OpenTelemetry API and development SDK minimum versions to
+  1.45.2 (CVE-2026-126360). Core installation still has no runtime dependencies.
+- Redact unknown authentication method IDs from public `authenticate()` errors while preserving the structured capability value.
+- Compare Codex MCP tool arguments by exact JSON type and value. Cancel
+  permission requests for recognized MCP calls if the verified call
+  context is missing or invalid. If a new call would exceed the 64-ID limit
+  on a transport, unclassified IDs also require verified context. IDs
+  already recorded as ordinary calls retain their handling for requests
+  without an MCP approval marker.
+
+### Fixed
+
+- On Windows, Claude and Codex disconnect through EOF and wait on the
+  owned adapter process. An incomplete close retains the process and pool
+  reservation. A busy Host terminal remains registered for explicit cleanup.
+  The direct transport result covers the adapter process only.
+- Preserve the authentication error when a Windows adapter disconnects with
+  stdin already closing. Cleanup waits for verified exit of the same process
+  within the existing timeout.
+
+## [0.2.6] - 2026-11-10
+
 Earlier candidate labels and acceptance records below retain their recorded scope.
 
 ### Fixed

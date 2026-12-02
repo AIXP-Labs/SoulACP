@@ -34,7 +34,7 @@ from soulacp.binary import find_claude_binary, find_codex_binary, find_gemini_bi
 def _pick_provider():
     """Pick an installed provider, with an explicit environment override."""
     providers = {
-        "codex": (find_codex_binary, "codex-acp/gpt-5.5"),
+        "codex": (find_codex_binary, "codex-acp/default"),
         "claude": (find_claude_binary, "claude-acp/sonnet"),
         "gemini": (find_gemini_binary, "gemini-3-flash-preview"),
     }

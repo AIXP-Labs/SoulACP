@@ -39,6 +39,12 @@ def load_tool(name):
         (".venv-ci-tools.md", False),
         ("tools/ci_tools.py", False),
         (".pypirc", True),
+        (".netrc", True),
+        ("_netrc", True),
+        ("private/credentials.json", True),
+        ("evidence/trace.py", True),
+        ("reports/run.sqlite", True),
+        ("uv.lock", True),
         ("auth.json", True),
         (".codex/auth.json", True),
         ("isolated/.codex/auth.json", True),
@@ -90,32 +96,77 @@ def test_ignore_rules_are_portable_and_do_not_hide_public_inputs(tmp_path, path,
 def test_manifest_includes_all_new_hook_inputs():
     lines = (ROOT / "MANIFEST.in").read_text(encoding="utf-8").splitlines()
     assert "include requirements-hooks.txt" in lines
+    assert "include tools/sdist-inputs.txt" in lines
     assert "recursive-include tools *.py" in lines
+    assert "include .github/dependabot.yml" in lines
+    assert "include .github/workflows/ci.yml" in lines
+    assert not any(line.startswith("recursive-include .github") for line in lines)
+    assert "include uv.lock" not in lines
 
 
-@pytest.mark.parametrize("missing", [None, "requirements-hooks.txt", "tools/run_hooks.py"])
-def test_sdist_check_rejects_missing_files(tmp_path, missing):
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (None, None),
+        ("missing", "missing required inputs"),
+        ("extra", "unexpected source-distribution file"),
+        ("directory", "unexpected source-distribution directory"),
+        ("root", "unsafe source-distribution root"),
+        ("modified", "content mismatch"),
+        ("index", "unexpected source-distribution index"),
+    ],
+)
+def test_sdist_checks_the_entire_reviewed_list(tmp_path, change, error):
     checker = load_tool("check_sdist")
-    path = tmp_path / "synthetic.tar.gz"
+    path = tmp_path / "soulacp-0.0.0.tar.gz"
+    inputs = checker.reviewed_inputs(ROOT)
+    expected_index = sorted(set(inputs) | checker.EGG_INFO_FILES)
     with tarfile.open(path, "w:gz") as archive:
-        for name in sorted(checker.REQUIRED_INPUTS - {missing}):
-            entry = tarfile.TarInfo("synthetic/" + name)
-            entry.size = 1
-            archive.addfile(entry, io.BytesIO(b"x"))
-    if missing:
-        with pytest.raises(ValueError, match="missing required inputs"):
+        for name in sorted(set(inputs) | checker.GENERATED_FILES):
+            if change == "missing" and name == "README_CN.md":
+                continue
+            data = inputs[name].read_bytes() if name in inputs else b""
+            if change == "modified" and name == "README_CN.md":
+                data = bytes([data[0] ^ 1]) + data[1:]
+            if name == checker.SOURCES_INDEX:
+                entries = expected_index[:-1] if change == "index" else expected_index
+                data = ("\n".join(entries) + "\n").encode("utf-8")
+            archive_root = "different-project" if change == "root" else "soulacp-0.0.0"
+            entry = tarfile.TarInfo(archive_root + "/" + name)
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+        if change == "extra":
+            archive.addfile(tarfile.TarInfo("soulacp-0.0.0/tests/local_only_sample.py"), io.BytesIO())
+        if change == "directory":
+            entry = tarfile.TarInfo("soulacp-0.0.0/local-only")
+            entry.type = tarfile.DIRTYPE
+            archive.addfile(entry)
+    if error:
+        with pytest.raises(ValueError, match=error):
             checker.validate_sdist(path)
     else:
         checker.validate_sdist(path)
 
 
-def test_sdist_check_rejects_unsafe_archive_names(tmp_path):
+@pytest.mark.parametrize(
+    "member_name",
+    [
+        "../synthetic.txt",
+        "C:/synthetic/file.py",
+        "synthetic\\file.py",
+        "soulacp-0.0.0/examples/evidence/local.py",
+        "soulacp-0.0.0/examples/.netrc",
+        "soulacp-0.0.0/tests/private.sqlite",
+        "soulacp-0.0.0/uv.lock",
+    ],
+)
+def test_sdist_check_rejects_unsafe_or_private_inputs(tmp_path, member_name):
     checker = load_tool("check_sdist")
-    path = tmp_path / "synthetic.tar.gz"
+    path = tmp_path / "soulacp-0.0.0.tar.gz"
     with tarfile.open(path, "w:gz") as archive:
-        entry = tarfile.TarInfo("../synthetic.txt")
+        entry = tarfile.TarInfo(member_name)
         archive.addfile(entry, io.BytesIO())
-    with pytest.raises(ValueError, match="unsafe"):
+    with pytest.raises(ValueError, match=r"unsafe|private or lockfile"):
         checker.validate_sdist(path)
 
 

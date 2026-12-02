@@ -59,12 +59,14 @@ class ClaudeACPClient(ACPClientBase):
     Do not include credentials or raw environment values in shared diagnostics.
     """
 
+    _WINDOWS_DIRECT_EOF_TIMEOUT = 8.0
+
     def _get_acp_command(self) -> list[str]:
         """Return command to start Claude CLI in ACP mode."""
         self._binary = find_claude_binary()
         if not self._binary:
             raise FileNotFoundError(
-                'Claude ACP bridge not found. Install with: npm install -g "@agentclientprotocol/claude-agent-acp@>=0.100.0"'
+                'Claude ACP bridge not found. Install with: npm install -g "@agentclientprotocol/claude-agent-acp@>=0.114.0"'
             )
         return [self._binary]
 

@@ -56,16 +56,19 @@ class ManagedSession:
     """High-level ACP session with safe reuse, startup retry, and fallback.
 
     Wraps ACPConnectionPool + ProviderSessionStore to provide:
-    - Session reuse across requests (same user gets same CLI session)
+    - Session reuse when the user mapping is valid and the provider can restore it
     - Explicit session reset after a caller-reviewed context overflow
     - Retry with exponential backoff on pre-prompt transient errors
     - Fallback to an alternate provider only before a prompt may have started
 
-    Usage::
+    Usage (starts an authenticated provider CLI)::
+
+        from soulacp import ACPConfig, ManagedSession
 
         session = ManagedSession(
             provider="claude",
             model="claude-acp/sonnet",
+            config=ACPConfig(auto_approve_permissions=False),
         )
 
         # Simple query

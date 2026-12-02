@@ -52,14 +52,16 @@ Maintainers will assess and implement if approved.
 ### Quality Standards
 
 - All new code must include tests (unit + integration where feasible)
-- Unit tests: `python -m pytest tests/ -W error -q`
-- Minimum supported development stack: `python -m pip install -e ".[dev]" -c requirements-min.txt`
+- Unit tests: `python -m pytest tests/ -W error -m "not integration" -q`
+- Minimum supported development stack: use a new environment and the `lowest-direct` command in the [README](README.md#testing)
 - Repository hooks: use the separate Python >=3.11 environment below; validate the full checkout without omitting hooks
 - Coverage measures statements and branches; the configured project threshold applies to the combined result
 - Code style: `python -m ruff check src/soulacp/ tests/ examples/ tools/` and `python -m ruff format --check src/soulacp/ tests/ examples/ tools/`
 - Type hints required (`py.typed` package); validate with `python -m pyright`
   and `PYTHONPATH=src python -m pyright --verifytypes soulacp --ignoreexternal`
-  (PowerShell: set `$env:PYTHONPATH = "src"` before the second command)
+  in Bash. In PowerShell, set `$env:PYTHONPATH = 'src'` and run
+  `python -m pyright --verifytypes soulacp --ignoreexternal`. The README's
+  Testing section shows how to restore the prior value afterwards.
 - Security scan: `python -m bandit -q -r src/soulacp`
 - Distribution build and clean-install checks: use the release identity checklist below
 - Preserve documented APIs and behavior in 0.2.x patches; any proposed breaking change requires the versioning and migration review in [GOVERNANCE.md](GOVERNANCE.md)
@@ -71,22 +73,25 @@ The source CI test matrix targets standard, GIL-enabled CPython 3.10 through 3.1
 on Windows and Ubuntu. Keep all existing interpreter targets and `-W error`;
 record default integration skips separately from real-provider results. A new
 classifier or a successful install is not evidence that the matrix passed.
-On Windows 3.15, CI prepares PyYAML using its official `PYYAML_FORCE_LIBYAML=0`
-build option before installing the development profile, because its optional C
-extension currently lacks a matching wheel. This only changes YAML tooling's
-installation path; Bandit and all SDK assertions still run. The quality and
-minimum-dependency jobs keep their existing interpreters and security floors.
+The Windows `3.16-dev` preview runs the same suite with `pytest-asyncio>=2.0.0a1`,
+which supports the removal of asyncio event-loop policies in CPython 3.16.
+Windows 3.15 and the 3.16 preview prepare PyYAML with
+`PYYAML_FORCE_LIBYAML=0` for the source build when a compatible wheel is unavailable.
+Ubuntu 3.16 passed a separate local run with an upstream-built CFFI wheel.
+Its public development-dependency installation still requires a compatible
+CFFI release before it can join the hosted matrix.
 
-CI explicitly selects `-m "not integration"`; those provider cases are
-deselected, not passed. In addition to the 12 floating Windows/Ubuntu matrix
-cells, Python 3.12 checks the frozen `uv.lock` on both platforms. Use patched
-`uv 0.13.7` for the same locked-stack commands documented in the README; do not
-reuse an older uv bootstrap merely because the dependency lock is unchanged.
+CI selects non-provider tests with `-m "not integration"`. Report the
+deselected provider cases separately. The 12 regular interpreter cells exercise
+normal resolution. The Windows preview is an additional cell. The dedicated jobs check fresh minimum and dual-platform
+resolutions and audit the third-party packages installed in those environments.
+Use `uv pip` and the dependency floors documented in the README.
 
 For the configured statement/branch coverage gate, run
-`python -m pytest tests/ -W error --cov=soulacp --cov-branch --cov-report=term`.
-`make check` covers lint, types and Bandit only; it is not a full CI run. Tests,
-hooks, dependency audits and guarded builds must be reported separately.
+`python -m pytest tests/ -W error -m "not integration" --cov=soulacp --cov-branch --cov-report=term`.
+`make check` covers lint, types and Bandit. On Windows, use Git Bash or WSL
+with `make` available, or run the individual commands above in PowerShell.
+Report tests, hooks, dependency audits and guarded builds separately.
 Provider integration tests require explicit authorization, installed CLIs and
 authentication; never enable them merely to remove default skips.
 
@@ -107,7 +112,7 @@ The `hooks` extra deliberately installs no hook tools on 3.10; it is not a
 
 ```bash
 python3.11 -m venv .venv-hooks
-.venv-hooks/bin/python -m pip install -e ".[hooks]" -c requirements-hooks.txt
+.venv-hooks/bin/python -m pip install -r requirements-hooks.txt
 .venv-hooks/bin/python -m pre_commit install
 .venv-hooks/bin/python -m pre_commit run --all-files
 ```
@@ -121,8 +126,8 @@ new inputs, run the same hooks explicitly on them as well; for example:
 
 On Windows use `py -3.11 -m venv .venv-hooks` and
 `.venv-hooks\Scripts\python.exe` in place of the Unix interpreter path.
-Both `requirements-min.txt` and `requirements-hooks.txt` must pass dependency
-audit; separating environments does not waive either audit or the hook checks.
+Run the dependency audit against the installed minimum development and hook
+resolutions, and run the repository hooks in the separate hook environment.
 `make hooks` uses that isolated interpreter, not `pre-commit` from the ambient
 PATH. For a different location, pass `HOOKS_PYTHON="/absolute/path/to/python"`.
 Without make, use `python tools/run_hooks.py --python <hook-interpreter>`.
@@ -132,19 +137,32 @@ and session-cache locations, but are not a substitute for reviewing staged files
 
 ### Release Identity and Privacy
 
-For the current **0.2.6** source target:
+For the current **0.2.7** source target:
 
-1. Check `pyproject.toml`, `src/soulacp/meta.py`, the root `soulacp` entry in
-   `uv.lock`, current documentation footers, and the current changelog entry.
+1. Check `pyproject.toml`, `src/soulacp/meta.py`, the current documentation
+   footers, and the current changelog entry.
    Do not rewrite historical versions or treat changelog dates as upload receipts.
 2. Choose a new, nonexistent output directory. The guarded build refuses any
-   existing path, keeps failed outputs, and validates only the new archives.
-   `make build` uses this entry without implicit cleanup; override `DIST_DIR`
-   for a subsequent build. `make clean` remains an explicitly destructive action:
+   existing path and keeps failed outputs. It builds from a temporary copy of
+   the reviewed paths in `tools/sdist-inputs.txt`. The source archive must match
+   those files byte for byte and contain only the expected build metadata.
+   Update the list when reviewing additions or removals to the release inputs.
+   For release acceptance, pass the independently reviewed JSON manifest via
+   `--source-manifest`. Its `files` array contains one entry per reviewed path
+   in `tools/sdist-inputs.txt`, with `path` (repository-relative), `bytes` (file
+   size as an integer), and `sha256` (hex digest) fields.
+   `make build` uses the ordinary build entry without implicit cleanup. Use
+   `DIST_DIR` to choose a new output location. `make clean` removes the entire
+   `dist/` directory, including historical release packages, along with
+   `build/`, `.pytest_cache/`, `htmlcov/`, `__pycache__/` and `src/*.egg-info/`.
 
    ```bash
-   python tools/build_release.py --outdir dist/0.2.6
+   # Ordinary local build
+   python tools/build_release.py --outdir dist/0.2.7-local
    # Alternatively: make build DIST_DIR=dist/another-new-directory
+
+   # Formal release build with the reviewed manifest
+   python tools/build_release.py --outdir dist/0.2.7 --source-manifest ../release-source-manifest.json
    ```
 
 3. Check both archives' metadata and package `__version__`; compare package
@@ -153,12 +171,21 @@ For the current **0.2.6** source target:
 4. Inspect archive contents before sharing. Exclude credentials, authentication
    stores, session caches, local databases, raw logs, private audit/backup folders,
    and identifying local paths. Do not change privacy checks merely to pass a build.
-5. Install the exact verified wheel without fetching dependencies into a fresh,
-   independent environment outside the checkout. From outside the checkout,
-   use that environment's interpreter with `-I` to compare
-   `importlib.metadata.version('soulacp')` and `soulacp.__version__`, and inspect
-   `soulacp.__file__` locally. Source tests deliberately select `src`; they are
-   not a substitute for this distribution check. Keep personal paths private.
+5. Create separate clean environments outside the checkout for the exact
+   verified wheel and source archive. Run one install command in each
+   environment, using the actual absolute artifact path.
+
+   ```bash
+   python -I -m pip install --no-cache-dir --no-deps "/path/to/dist/0.2.7/soulacp-0.2.7-py3-none-any.whl"
+   python -I -m pip install --no-cache-dir --no-deps "/path/to/dist/0.2.7/soulacp-0.2.7.tar.gz"
+   ```
+
+   `--no-deps` skips project dependencies. Installing from the source archive
+   can still require build dependencies. Run `python -I -m pip check` in each
+   environment. From outside the checkout, use its interpreter with `-I` to
+   compare `importlib.metadata.version('soulacp')` and `soulacp.__version__`, and
+   inspect `soulacp.__file__` locally. Source tests deliberately select `src`.
+   Keep personal paths private.
 6. Record actual tests, failures, skips, platform coverage, and distribution
    identity. A wheel install is not a real-provider integration test. Review
    downstream requirements and lock files independently; do not silently
@@ -216,4 +243,4 @@ Copyright 2026 AIXP Labs AIXP.dev | SoulACP.dev
 
 ---
 
-Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.6. www.soulacp.dev
+Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.7. www.soulacp.dev

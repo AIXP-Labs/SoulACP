@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from soulacp.permissions import PermissionHandler, _is_async_permission_handler
 from soulacp.privacy import _raise_private_cause
 
 if TYPE_CHECKING:
@@ -520,6 +521,20 @@ class ACPConfig:
     This is not a global host-service deny switch or human business authorization.
     """
 
+    permission_handler: PermissionHandler | None = field(default=None, repr=False, compare=False, kw_only=True)
+    """Explicit async application policy for request-bound one-shot decisions.
+
+    ``None`` preserves the existing boolean selection. Errors, cancellation,
+    timeout or invalid decisions never fall back to boolean auto-approval.
+    Provider data is not a safety attestation; trusted handlers must not block.
+    """
+
+    permission_handler_timeout: float = field(default=30.0, kw_only=True)
+    """Response wait budget for trusted nonblocking async code (0 < value <= 300).
+
+    This cannot preempt Python code that blocks the event loop.
+    """
+
     enable_fallback: bool = False
     """Allow configured fallback before prompt execution, not after unknown outcomes."""
 
@@ -607,6 +622,19 @@ class ACPConfig:
         for name, value in number_fields.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"{name} must be a number")
+
+        if (
+            type(self.permission_handler_timeout) not in (int, float)
+            or not _is_finite_number(self.permission_handler_timeout)
+            or not 0 < self.permission_handler_timeout <= 300
+        ):
+            raise ValueError("permission_handler_timeout must be finite and > 0 and <= 300")
+        try:
+            valid_handler = self.permission_handler is None or _is_async_permission_handler(self.permission_handler)
+        except Exception:
+            valid_handler = False
+        if not valid_handler:
+            raise ValueError("permission_handler must be an async callable or None") from None
 
         for name in (
             "pool_cross_session_reuse",

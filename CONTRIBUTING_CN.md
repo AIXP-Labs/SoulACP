@@ -51,14 +51,15 @@
 ### 质量标准
 
 - 所有新代码必须包含测试（单元 + 集成测试，在可行时）
-- 单元测试：`python -m pytest tests/ -W error -q`
-- 最低支持开发工具链：`python -m pip install -e ".[dev]" -c requirements-min.txt`
+- 单元测试：`python -m pytest tests/ -W error -m "not integration" -q`
+- 最低支持开发工具链：在新环境运行 [README](README_CN.md#测试) 中的 `lowest-direct` 命令
 - 仓库 hook：使用下方独立 Python >=3.11 环境，校验全部文件，不省略任何 hook
 - 覆盖率同时统计语句和分支；项目配置的阈值作用于二者的综合结果
 - 代码风格：`python -m ruff check src/soulacp/ tests/ examples/ tools/` 和 `python -m ruff format --check src/soulacp/ tests/ examples/ tools/`
 - 必须含类型注解（`py.typed` 包）；使用 `python -m pyright` 与
-  `PYTHONPATH=src python -m pyright --verifytypes soulacp --ignoreexternal` 验证
-  （PowerShell 在第二条命令前设置 `$env:PYTHONPATH = "src"`）
+  `PYTHONPATH=src python -m pyright --verifytypes soulacp --ignoreexternal` 在 Bash 中验证。
+  PowerShell 中先设置 `$env:PYTHONPATH = 'src'`，再运行
+  `python -m pyright --verifytypes soulacp --ignoreexternal`。恢复原值的写法见 README 测试小节。
 - 安全扫描：`python -m bandit -q -r src/soulacp`
 - 分发构建及冷安装检查：遵循下方发布身份清单
 - 0.2.x patch 保持已记录 API 和行为兼容；任何破坏性变更提案须遵循 [GOVERNANCE.md](GOVERNANCE.md) 的版本与迁移审查
@@ -67,20 +68,22 @@
 
 源码CI测试矩阵面向Windows和Ubuntu上的常规有GIL的CPython 3.10至3.15。
 保留全部已有解释器目标和`-W error`，默认集成skip与真实Provider结果分开记录。
-新增版本分类或安装成功不能证明整个矩阵已通过。Windows 3.15下，CI先使用
-PyYAML官方的`PYYAML_FORCE_LIBYAML=0`构建选项准备开发环境，因为其可选C扩展
-当前缺少匹配wheel。这只改变YAML工具的安装路径，Bandit和所有SDK断言仍执行。
-质量与最低依赖任务保留原解释器和安全版本下限。
+新增版本分类或安装成功不能证明整个矩阵已通过。Windows `3.16-dev` 预览任务使用
+`pytest-asyncio>=2.0.0a1` 运行同一套测试，适配 CPython 3.16 移除的事件循环策略 API。
+Windows 3.15 和 3.16 预览任务准备 PyYAML，缺少兼容 wheel 时用
+`PYYAML_FORCE_LIBYAML=0` 从源码构建。Ubuntu 3.16 已在使用上游源码构建的
+CFFI wheel 的独立本地环境通过。公开开发依赖的安装仍需兼容的 CFFI 发行版，
+通过后才可纳入托管矩阵。
 
-CI 显式选择 `-m "not integration"`；这些提供方用例记为 deselected，不能记为
-通过。除 Windows/Ubuntu 的 12 个浮动矩阵格外，两个平台还使用 Python 3.12
-检查冻结的 `uv.lock`。按 README 中的锁定栈命令使用修复后的 `uv 0.13.7`；
-不能仅因依赖锁未变就继续使用旧 uv 引导工具。
+CI 使用 `-m "not integration"` 选择非提供方测试，单独记录未选的集成用例。
+常规的 12 个解释器组合验证普通解析，另有一个 Windows 预览组合。专用任务在新环境验证最低依赖和两个平台
+的解析结果，并审计这些环境实际安装的第三方包。使用 `uv pip` 和 README 中的依赖下限。
 
 现有语句/分支覆盖率门使用
-`python -m pytest tests/ -W error --cov=soulacp --cov-branch --cov-report=term`。
-`make check`只覆盖lint、类型与Bandit，不是完整CI；测试、hook、依赖审计和受控构建
-须分别报告。Provider集成测试需要明确授权、已安装CLI和认证，不能只为消除默认skip而启用。
+`python -m pytest tests/ -W error -m "not integration" --cov=soulacp --cov-branch --cov-report=term`。
+`make check` 覆盖 lint、类型与 Bandit。Windows 可在安装了 `make` 的 Git Bash 或 WSL
+中运行，也可在 PowerShell 中逐条执行上述命令。测试、hook、依赖审计和受控构建分别报告。
+Provider 集成测试需要明确授权、已安装 CLI 和认证，不能只为消除默认 skip 而启用。
 
 检查已安装包的类型完整性时，应激活目标环境，确保`PATH`与虚拟环境的
 `VIRTUAL_ENV`指向该环境，并核对verifier报告的包来源。仅覆盖`PYTHONPATH`或
@@ -97,7 +100,7 @@ filelock 或忽略审计告警来合并环境。
 
 ```bash
 python3.11 -m venv .venv-hooks
-.venv-hooks/bin/python -m pip install -e ".[hooks]" -c requirements-hooks.txt
+.venv-hooks/bin/python -m pip install -r requirements-hooks.txt
 .venv-hooks/bin/python -m pre_commit install
 .venv-hooks/bin/python -m pre_commit run --all-files
 ```
@@ -110,8 +113,8 @@ python3.11 -m venv .venv-hooks
 ```
 
 Windows 使用 `py -3.11 -m venv .venv-hooks` 创建环境，将上述解释器路径替换为
-`.venv-hooks\Scripts\python.exe`。`requirements-min.txt` 和 `requirements-hooks.txt`
-均须通过依赖审计；环境分离不豁免任一审计或 hook 检查。
+`.venv-hooks\Scripts\python.exe`。审计最低开发环境及 hook 环境中实际安装的第三方包，
+并在独立的 hook 环境执行仓库 hook。
 `make hooks` 使用该独立解释器，不调用 PATH 中的全局 `pre-commit`。
 自定义位置用 `HOOKS_PYTHON="解释器的绝对路径"` 指定；没有 make 时运行
 `python tools/run_hooks.py --python <hook解释器>`。环境缺失或 Python <3.11
@@ -120,27 +123,45 @@ Windows 使用 `py -3.11 -m venv .venv-hooks` 创建环境，将上述解释器�
 
 ### 发布身份与隐私
 
-当前源码目标为 **0.2.6**：
+当前源码目标为 **0.2.7**：
 
-1. 核对 `pyproject.toml`、`src/soulacp/meta.py`、`uv.lock` 中本项目条目、
-   当前文档页脚和当前 CHANGELOG 条目。不要改写历史版本，也不要把日期当上传回执。
-2. 选择全新且不存在的输出目录。受控入口拒绝已有路径，保留失败产物，
-   只验证本次新归档。`make build`复用该入口而不隐式清理；后续构建通过
-   `DIST_DIR`另选新目录。`make clean`仍是需显式选择的破坏性清理：
+1. 核对 `pyproject.toml`、`src/soulacp/meta.py`、当前文档页脚和当前 CHANGELOG 条目。不要改写历史版本，也不要把日期当上传回执。
+2. 选择全新且不存在的输出目录。受控入口拒绝已有路径并保留失败产物。
+   构建时仅将 `tools/sdist-inputs.txt` 已审路径复制到临时源码目录。
+   源码包逐件核对这些文件的字节，生成元数据仅允许预期成员。
+   新增或移除发布输入时，同步审查并更新该清单。正式验收时通过
+   `--source-manifest` 提供独立审定的 JSON 清单。`files` 数组与
+   `tools/sdist-inputs.txt` 的已审路径逐项对应，每项包含 `path`（相对仓库的路径）、
+   `bytes`（以整数表示的文件字节数）和 `sha256`（十六进制摘要）。
+   `make build` 调用普通构建入口，无隐式清理。用 `DIST_DIR` 另选输出目录。
+   `make clean` 会删除整个 `dist/`（包括历史发布包），并清理 `build/`、
+   `.pytest_cache/`、`htmlcov/`、`__pycache__/` 和 `src/*.egg-info/`。
 
    ```bash
-   python tools/build_release.py --outdir dist/0.2.6
-   # 或：make build DIST_DIR=dist/another-new-directory
+   # 普通本地构建
+   python tools/build_release.py --outdir dist/0.2.7-local
+   # 或使用 make build DIST_DIR=dist/another-new-directory
+
+   # 使用已审清单的正式发布构建
+   python tools/build_release.py --outdir dist/0.2.7 --source-manifest ../release-source-manifest.json
    ```
 
 3. 核对两个归档的元数据、包内 `__version__` 和包正文，记录每份文件的 SHA-256
    与大小。旧 `dist` 文件和生成的 `build`/`egg-info` 元数据不能证明新分发正确。
 4. 分享前检查归档内容，排除凭据、认证存储、session 缓存、本地数据库、原始日志、
    私有审计/备份目录和身份路径。不得为了构建通过而修改隐私检查口径。
-5. 在 checkout 外创建独立环境，仅安装准确且已核验的 wheel，不获取依赖。
-   从 checkout 外使用该环境的解释器及 `-I`，比较
-   `importlib.metadata.version('soulacp')` 与 `soulacp.__version__`，并在本机核对
-   `soulacp.__file__`。源码测试会优先使用 `src`，不能替代分发验收；私人路径不得外泄。
+5. 在 checkout 外分别为已核验的 wheel 和源码包创建全新环境。
+   每个环境只执行一条安装命令，并使用实际产物的绝对路径。
+
+   ```bash
+   python -I -m pip install --no-cache-dir --no-deps "/path/to/dist/0.2.7/soulacp-0.2.7-py3-none-any.whl"
+   python -I -m pip install --no-cache-dir --no-deps "/path/to/dist/0.2.7/soulacp-0.2.7.tar.gz"
+   ```
+
+   `--no-deps` 跳过项目依赖。安装源码包时可能仍需构建依赖。
+   在各自环境运行 `python -I -m pip check`。从 checkout 外使用该环境的解释器及 `-I`，
+   比较 `importlib.metadata.version('soulacp')` 与 `soulacp.__version__`，并在本机核对
+   `soulacp.__file__`。源码测试会优先使用 `src`。私人路径不得外泄。
 6. 如实记录测试、失败、skip、平台范围和产物身份。安装 wheel 不等于真实 provider
    集成验收。下游依赖及 lock 独立核对，不静默升级或重启消费应用的活动 worker。
 
@@ -185,4 +206,4 @@ Copyright 2026 AIXP Labs AIXP.dev | SoulACP.dev
 
 ---
 
-Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.6. www.soulacp.dev
+Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.7. www.soulacp.dev

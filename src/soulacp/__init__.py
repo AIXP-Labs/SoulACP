@@ -3,13 +3,14 @@
 Connect to 30 AI coding-agent integrations through native CLI sessions and bounded
 connection pooling. See README for the full list of supported agents.
 
-Usage::
+Usage (starts an authenticated provider CLI)::
 
     import asyncio
-    from soulacp import ManagedSession
+    from soulacp import ACPConfig, ManagedSession
 
     async def main():
-        async with ManagedSession(provider="claude", model="claude-acp/sonnet") as session:
+        config = ACPConfig(auto_approve_permissions=False)
+        async with ManagedSession(provider="claude", model="claude-acp/sonnet", config=config) as session:
             response = await session.query("Hello!")
             print(response)
 
@@ -99,6 +100,7 @@ from soulacp.errors import (
     ACPUnsupportedCapabilityError,
 )
 from soulacp.meta import CLIENT_NAME, __version__
+from soulacp.permissions import PermissionDecision, PermissionHandler, PermissionOption, PermissionRequest
 from soulacp.pool import ACPConnectionPool
 from soulacp.registry import AgentInfo, is_installed, list_agents, list_installed_agents
 from soulacp.retry import retry_async
@@ -106,6 +108,10 @@ from soulacp.session import ManagedSession, is_context_overflow
 from soulacp.session_store import ProviderSessionStore
 
 __all__ = [
+    "PermissionDecision",
+    "PermissionHandler",
+    "PermissionOption",
+    "PermissionRequest",
     # Meta
     "__version__",
     "CLIENT_NAME",

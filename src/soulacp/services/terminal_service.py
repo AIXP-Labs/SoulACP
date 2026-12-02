@@ -249,6 +249,17 @@ class TerminalService:
         await self._await_owned_cleanup(cleanup)
         return {}
 
+    def _seal_for_graceful_close(self) -> None:
+        """Allow normal release of exited terminals without stopping live ones."""
+        if (
+            any(terminal.process.returncode is None for terminal in self._terminals.values())
+            or self._reserved_terminal_slots
+            or self._create_lock.locked()
+            or any(not task.done() for task in self._owned_tasks)
+        ):
+            raise RuntimeError("ACP direct EOF cannot release outstanding Host terminals")
+        self._closed = True
+
     async def close(self) -> None:
         """Terminate every terminal before propagating caller cancellation."""
         self._closed = True
