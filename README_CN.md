@@ -12,6 +12,8 @@
 
 - [特性](#特性)
 - [安装](#安装)
+  - [从 0.2.7 升级](#从-027-升级)
+  - [核验安装](#核验安装)
 - [快速开始](#快速开始)
 - [支持的 Agent](#支持的-agent)
 - [使用示例](#使用示例)
@@ -39,7 +41,7 @@
 - **安全重试**：仅对可重放的控制面故障指数退避，不盲目重放 prompt
 - **结构化 session 上下文**：校验 additional root 及 stdio/HTTP/SSE MCP server 定义
 - **宿主服务**：配置根目录约束的文件访问和有界 ACP 终端进程管理
-- **当前 ACP 生命周期**：能力约束的认证、登出、session 关闭、请求取消和配置 API
+- **ACP 生命周期** — 认证、登出、会话关闭和配置按已声明的能力使用。请求取消按尽力原则处理。
 - **纯标准库核心**：无必需运行时依赖；OpenTelemetry API 为可选依赖
 
 SoulBot 提供应用框架，SoulRun 执行 AIAP 程序和 AISP 技能，SoulACP 通过 ACP
@@ -47,8 +49,9 @@ SoulBot 提供应用框架，SoulRun 执行 AIAP 程序和 AISP 技能，SoulACP
 
 ## 安装
 
-SoulACP 需要 Python 3.10 或更高版本，并且至少安装一个受支持的 agent CLI
-或 ACP bridge，并在需要时完成认证。
+SoulACP 需要 Python 3.10 或更高版本。运行发送提示词的示例前，请另行安装对应的
+[Agent CLI 或 ACP 桥接程序](#支持的-agent)，并按需完成认证。
+Python 包不包含这些可执行程序。
 
 当前源码CI矩阵面向Windows和Ubuntu上的常规有GIL的CPython `3.10`至
 `3.15`，并包含Windows `3.16-dev` 预览任务。安装许可（`>=3.10`）不是测试回执。声称全部矩阵任务通过前，
@@ -58,12 +61,41 @@ SoulACP 需要 Python 3.10 或更高版本，并且至少安装一个受支持�
 ### 包索引版本
 
 ```bash
-pip install soulacp
+python -m pip install soulacp
 ```
 
-SoulACP `0.2.7` 为最新版，GitHub 与 PyPI 同步发布。
-如需明确选择 Python 解释器，可使用 `python -m pip install soulacp`。
-升级已有安装时，运行 `python -m pip install --upgrade soulacp`。
+本指南适用于 SoulACP `0.2.8`。全新安装时，pip 会从配置的包索引中选择最新的兼容版本。
+已发布版本请查看 [PyPI 发布历史](https://pypi.org/project/soulacp/#history)。
+
+如需升级到最新兼容版本，运行 `python -m pip install --upgrade soulacp`。
+若包索引已提供 0.2.8 或更高版本，可使用 `python -m pip install "soulacp>=0.2.8"`
+指定最低版本。该命令可能安装更新的兼容版本。请在实际运行应用的环境中[核验安装](#核验安装)。
+
+### 从 0.2.7 升级
+
+SoulACP 0.2.8 新增两项可选 API，分别用于控制宿主服务和采集终端执行证据。
+宿主服务仍默认启用。ACP 终端方法和权限处理器沿用原接口。
+
+直接创建 Codex 客户端时，请显式指定提供方。以下示例还主动关闭了自动批准。
+自动批准的默认值仍为开启。
+
+```python
+from soulacp import ACPConfig, CodexACPClient
+
+config = ACPConfig(
+    provider="codex",
+    model="codex-acp/default",
+    auto_approve_permissions=False,
+)
+client = CodexACPClient(config)
+```
+
+- **切换提供方。** 切换时请创建新客户端。校验 MCP 请求时须保留原始调用 ID 和 JSON 参数类型。
+- **宿主访问。** 如需禁用文件和终端回调，请在创建客户端前设置
+  `enable_host_services=False`。该设置不会更改 CLI 的操作系统权限，也不能替代业务审批。
+- **终端生命周期。** 如果由你管理释放时机，请继续使用 `wait_for_exit()` 和 `get_output()`。
+  调用 `bind_evidence()` 后，收集任务将负责释放终端，即使你从未等待结果，也可能在截止时间
+  终止子进程。请同时核对 `timed_out` 和 `exit_code`。
 
 ### 当前源码
 
@@ -74,43 +106,51 @@ SoulACP `0.2.7` 为最新版，GitHub 与 PyPI 同步发布。
 git clone https://github.com/AIXP-Labs/SoulACP.git
 cd SoulACP
 python -m pip install -e .
-
-# 开发与测试工具
-python -m pip install -e ".[dev]"
 ```
+
+如需开发和测试工具，在源码目录中将安装命令换为 `python -m pip install -e ".[dev]"`。
 
 仓库 hook 单独安装于 Python >=3.11 环境；运行库和测试仍支持 >=3.10。
 详见[独立仓库 Hook 环境](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING_CN.md#%E7%8B%AC%E7%AB%8B%E4%BB%93%E5%BA%93-hook-%E7%8E%AF%E5%A2%83) ([English](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING.md#repository-hook-environment))。
 
-请用目标虚拟环境的 Python 解释器执行以下隔离安装检查。
+### 核验安装
+
+无论使用哪种安装方式，请用目标虚拟环境的 Python 解释器执行以下检查。
+这些命令不会启动提供方 CLI。
 
 ```bash
+python -m pip check
 python -I -c "import sys, importlib.metadata as m, soulacp; print(sys.executable); print(m.version('soulacp')); print(soulacp.__version__); print(soulacp.__file__)"
 ```
 
 `-I` 会排除用户级 site-packages 目录。核验 `--user` 安装时，请在 checkout
 之外使用对应的 Python 解释器执行同一检查，并去掉 `-I`。
 
-验收本 checkout 时，确认选中的解释器，并在本机核对 `soulacp.__file__`。
-分发元数据和导入包都应报告 `0.2.7`。分享诊断前须脱敏个人路径。
+核验 0.2.8 安装时，请确认所选解释器，并在本机核对 `soulacp.__file__`。
+分发元数据和导入包都应报告 `0.2.8`。分享诊断前须脱敏个人路径。
 Editable 安装、wheel 和下游锁文件分别标识安装来源。已运行的 worker 需要按自身
 生命周期重新加载代码。
 
 ### 可选遥测支持
 
 ```bash
-# PyPI 已发布包
+# 从包索引安装
 python -m pip install "soulacp[otel]"
+```
 
-# 当前源码 checkout
+```bash
+# 如需从源码可编辑安装，改用此命令
 python -m pip install -e ".[otel]"
 ```
 
 ## 快速开始
 
-这些示例会启动真实且已认证的CLI，并可能以当前OS账号产生用量或工具副作用。
-仅在可信测试工作区使用合成输入；打印的回复是原始内容，不是脱敏诊断。
-运行前先查看[权限边界](#配置)。
+以下两个示例使用 [Claude ACP 桥接程序](#支持的-agent)，可能产生费用或以当前操作系统
+账号运行工具。请在可信测试工作区使用合成输入，并妥善保护打印的原始回复。
+
+两个示例均设置了 `auto_approve_permissions=False`。文件和终端回调仍然启用，
+如需一并禁用，请向 `ACPConfig` 传入 `enable_host_services=False`。
+这两项设置都不会限制 CLI 本身的操作系统权限。运行前请查看[权限设置](#配置)。
 
 ### ManagedSession（推荐）
 
@@ -135,7 +175,7 @@ asyncio.run(main())
 ManagedSession 自动处理：
 
 - **Session 复用**：映射仍有效且 provider 支持恢复时，复用用户的逻辑 session
-- **显式重置**：`reset_session(user_id)` 清除经调用方确认的过期/溢出 session，不隐式重放 prompt
+- **显式重置** — `await session.reset_session(user_id)` 只清除该用户在主提供方的会话映射，保留提供方的历史记录和备用提供方的映射，不会重放提示词。
 - **重试**：仅对 prompt 发送前的安全瞬态故障指数退避
 - **降级**：启用降级时，仅在把 prompt 交给提供方客户端之前发生符合条件的失败时切换提供方
 
@@ -221,7 +261,7 @@ print("Installed:", installed)
 npm install -g "@agentclientprotocol/claude-agent-acp@>=0.114.0" "@agentclientprotocol/codex-acp@>=2.13.0"
 ```
 
-版本范围须保留引号，避免 shell 把 `>` 当作重定向。这些范围与 SoulACP 0.2.7
+版本范围须保留引号，避免 shell 把 `>` 当作重定向。这些范围与 SoulACP 0.2.8
 的安装提示一致，不是精确锁版，也不代表所有后续 bridge/模型组合均已验收。
 Bridge 可能自带 CLI/runtime，因此只升级全局 `claude` 或 `codex` 不能证明
 bridge 实际使用了哪个 runtime。应核对已安装 bridge 的包元数据和其报告的
@@ -242,6 +282,11 @@ CLI 并不能获得个人层访问权限。
 
 ## 使用示例
 
+本节的对话示例省略了 `config`，因此 `ManagedSession` 会读取进程环境。
+自动批准**默认开启**。如需关闭，请在创建会话前设置 `ACP_AUTO_APPROVE=false`，
+或像[快速开始](#快速开始)那样显式传入配置。使用真实账号前，请阅读
+[认证与服务条款](#认证与服务条款)。
+
 ### Claude Code
 
 ```python
@@ -258,7 +303,8 @@ asyncio.run(main())
 
 ### Gemini
 
-**认证警示：**默认 `auth_method_id=None` 时，适配器在连接时请求`authMethods[0]`。
+**认证警示。** 使用默认设置 `auth_method_id=None` 时，如果 Gemini 声明了认证方法，
+适配器会在连接时请求 `authMethods[0]`。
 如需主动指定准确方法，见[显式认证选择](#显式认证选择)。Gemini CLI `0.51.0`
 若从已保存的认证方式切换到另一种方式，会在刷新成功之前调用
 `clearCachedCredentialFile`。请先审阅
@@ -279,6 +325,10 @@ asyncio.run(main())
 ```
 
 ### Codex (OpenAI)
+
+**从 0.2.7 升级。** 直接构造 `CodexACPClient` 时，请在 `ACPConfig` 中显式传入
+`provider="codex"`。省略时默认使用 Claude。提供方不匹配会在连接前抛出
+`ValueError`。模型名称不能替代提供方设置，已有的合法模型别名仍可使用。
 
 Codex ACP支持符合条件的ChatGPT订阅或API key认证。本机使用ChatGPT认证时，
 先执行一次`codex login`，bridge随后委托其CLI复用凭据。根据`CODEX_HOME`与
@@ -387,8 +437,8 @@ $env:OPENAI_API_KEY | codex login --with-api-key
 
 ### 多 Provider 调用
 
-本例只是顺序调用两个 provider。SoulACP 本身不派发嵌套代理、不实现业务流程，
-也不为该流程提供人类授权；这些责任仍属于调用方应用。
+本例会将 Claude 的完整回复发送给 Gemini 审查。请只使用可以同时提供给双方的
+数据，并先阅读 [Gemini 认证警示](#gemini)。调用顺序和业务流程授权由调用方应用负责。
 
 ```python
 import asyncio
@@ -416,7 +466,10 @@ Provider登录属于CLI所在的OS账号及profile。`user_id`只路由逻辑会
 原生CLI认证可能在模型prompt之前更新设置或缓存。
 `auto_approve_permissions=False`与逻辑会话隔离都不会阻止这些写入；
 连接可能触发`authenticate()`。运行Gemini单独示例或多provider示例之前，
-应先阅读其认证警示。未显式提供权限策略的示例使用配置环境及默认值。
+应先阅读其认证警示。
+
+启用降级后，备用提供方可能收到提示词，并沿用相同的 `extra_env`、`extra_args`、
+`mcp_servers` 和 `additional_directories`。请先核对两家提供方的凭据、工具权限及数据共享范围。
 
 个人本机使用、每位用户各自登录，以及集中托管或汇聚用量的身份与服务条款要求不同。
 持有key或订阅本身不表示可以共享或转售。须审查当前
@@ -428,7 +481,9 @@ SoulACP不是凭据收集服务，也不提供合规保证；显式提供或继�
 
 ### ManagedSession + ProviderSessionStore
 
-ManagedSession 内部使用 ProviderSessionStore 映射 `(user_id, provider)` 到 CLI session ID：
+ManagedSession 通过 ProviderSessionStore 将 `(user_id, provider)` 映射到 CLI 会话 ID。
+省略 `user_id` 时会跳过映射的查询和保存。查询失败时可能创建新会话，
+保存失败时即使成功收到回复也可能没有可复用的映射。
 
 ```python
 import asyncio
@@ -436,10 +491,10 @@ from soulacp import ManagedSession
 
 async def main():
     async with ManagedSession(provider="claude", model="claude-acp/sonnet") as session:
-        # 第一次请求：创建 CLI session 并保存映射
+        # 第一次请求会创建 CLI 会话并尝试保存其 ID
         await session.query("Remember 42.", user_id="alice")
 
-        # 第二次请求：复用 Alice 的 CLI session
+        # 第二次请求会尝试复用 Alice 的 CLI 会话
         await session.query("What number?", user_id="alice")
 
         # 不同用户获得不同的逻辑 session
@@ -470,12 +525,12 @@ asyncio.run(main())  # 关闭 session 时会 flush 待写入的文件缓存
 
 | 事件 | 行为 |
 |------|------|
-| 没有可用映射的成功请求 | 创建新 CLI session，并在 pool 成功释放后保存映射（TTL 7 天） |
+| 没有可用映射的成功请求 | 创建新 CLI 会话。若有 `user_id` 和会话 ID，释放连接租约后尝试保存映射（默认 TTL 为 7 天）。 |
 | 后续请求 | 映射有效且恢复成功时复用逻辑 session |
 | 同一用户/session 并发请求 | 在同一个 `ManagedSession` 实例内串行执行；不同 session 仍可并发 |
-| Context overflow | 向调用方抛错；仅在决定提交新 turn 后调用 `reset_session(user_id)` |
+| 上下文溢出 | 先检查错误，再决定是否调用 `await session.reset_session(user_id)` 并开始新一轮对话。 |
 | 已确认失效的已存 session | 仅清除该 provider 映射一次，再显式创建新 session |
-| Prompt 前连接/超时错误 | 保留映射，并在配置的 attempt budget 内重试同一 session |
+| 发送提示词前的连接或超时错误 | 保留映射，按配置次数重试符合条件的失败。等待连接池容量超时或连接池已关闭时，不重试或降级。 |
 | Prompt 传输/RPC 错误 | 向调用方抛错，不重试或降级，因为外部副作用可能已经发生 |
 | 降级 | 启用降级时，仅在把 prompt 交给提供方客户端之前发生符合条件的失败时切换提供方。存在可用映射时复用备用提供方自己的会话。 |
 
@@ -511,12 +566,14 @@ cache key 必须是有效 UTF-8 字符串，TTL 必须是有限运行时范围�
 
 ### 底层 Session 控制
 
+本例直接向 `ACPConfig()` 传参来关闭自动批准，不读取 `ACP_AUTO_APPROVE`。
+
 ```python
 import asyncio
 from soulacp import ACPConnectionPool, ACPConfig, resolve_client_class
 
 async def main():
-    config = ACPConfig(provider="claude", model="claude-acp/sonnet")
+    config = ACPConfig(provider="claude", model="claude-acp/sonnet", auto_approve_permissions=False)
     client_class = resolve_client_class("claude")
 
     async with ACPConnectionPool(config, client_class) as pool:
@@ -648,7 +705,7 @@ client上选择不同方法。
 | `ACP_MAX_RETRIES` | 3 | prompt 前总 attempt budget；`0` 仍执行一次 |
 | `ACP_RETRY_BASE_DELAY` | 1 | 重试退避基数（秒） |
 | `ACP_MAX_TURNS` | 未设置 | 可选的 Claude-only maxTurns 覆盖 |
-| `ACP_OTEL_PROPAGATE` | 0 | 设为 `1` 时仅在子进程启动阶段注入有效 W3C `traceparent`/`tracestate`；不传递 baggage |
+| `ACP_OTEL_PROPAGATE` | 0 | 设为 `1` 时，启动子进程只注入有效 W3C `traceparent`/`tracestate`。子进程仍可能继承已有的 `BAGGAGE` 等环境变量。 |
 | `ACP_LOG_SENSITIVE_DATA` | 0 | 仅当值严格为 `1` 时，允许 debug/error 日志输出原始 provider 诊断 |
 
 > **安全提示：** 未配置显式处理器时，对带类型的选项，`ACP_AUTO_APPROVE=true`
@@ -663,11 +720,19 @@ client上选择不同方法。
 才首次到达的迟到请求不一定能归属到原回合。业务操作所需的人类授权由应用负责。
 
 未配置处理器时，`auto_approve_permissions=False` 为 `session/request_permission`
-选择可用的带类型拒绝选项。有效请求若无兼容选项，会返回 `-32602`，包括此配置下只有
-ID 的旧版请求。`fs/*` 和 `terminal/*` 宿主服务分别执行自身的配置根、schema 和资源检查。
-逐路径的人类批准和其他更强限制由应用通过 host/provider 策略和 OS 隔离落实。
+选择可用的带类型拒绝选项。有效请求若无兼容选项，会返回 `-32602`，包括此配置下
+只有 ID 的旧版请求。文件和终端回调有独立的控制方式。
 
-显式 `permission_handler` 接收冻结的请求数据，必须返回绑定当前请求的决策。`permission_handler=None` 保留布尔选择；配置了处理器时，它优先于 `auto_approve_permissions`。异常、非法决策、取消或超时均取消请求，不回退到自动批准。仅含 ID 的有效旧版请求在调用处理器前取消。`permission_handler_timeout` 默认 `30.0` 秒，要求 `0 < timeout <= 300`；它不能抢占阻塞事件循环的应用代码。这两个新增配置仅支持关键字，保留既有位置参数顺序。
+**0.2.8 的宿主服务。** 对于基于 `ACPClientBase` 的客户端，
+使用 `ACPConfig(enable_host_services=False)` 可省略文件和终端能力声明，
+并以 `-32601` 拒绝 `fs/*` 和 `terminal/*` 回调及支持的别名。此布尔参数仅支持关键字传入，
+默认为 `True`。`ACPConfig.from_env()` 接受显式传参，但不读取 `ACP_ENABLE_HOST_SERVICES`。
+客户端在构造时固定此设置，可通过 `client.host_services_enabled` 查看。
+
+启用的服务仍会检查配置根目录、请求结构和资源限制。该开关不控制 MCP 审批或原生 CLI 访问。
+逐路径人工批准由应用落实，运行不可信进程时请使用操作系统隔离。
+
+显式 `permission_handler` 接收冻结的请求数据，必须返回绑定当前请求的决策。`permission_handler=None` 保留布尔选择；配置了处理器时，它优先于 `auto_approve_permissions`。异常、非法决策、取消或超时均取消请求，不回退到自动批准。仅含 ID 的有效旧版请求在调用处理器前取消。`permission_handler_timeout` 默认 `30.0` 秒，要求 `0 < timeout <= 300`。等待上限取该设置与 `timeout_prompt` 中较短的值，无法抢占阻塞事件循环的应用代码。这两项配置仅支持关键字，保留既有位置参数顺序。
 
 ```python
 from soulacp import ACPConfig
@@ -689,9 +754,22 @@ config = ACPConfig(
 
 上下文字段为 `provider`、`session_id`、`tool_call_id`、`server_name`、`tool_name` 和 `arguments`。它们是服务方提供的结构化证据，不代表工具安全或操作系统隔离。关联要求在 prompt 写出后，同一 client、传输、session 和回合内先收到实时活动、再收到权限请求；陈旧、冲突或重放证据拒绝，回复前再次核验。对象表示安全不等于原始字段可以写入日志。
 
-SoulACP 0.2.7 的 Codex 关联在每个物理传输上最多保留 64 个 Native 工具调用 ID，包含不合格或非 MCP 的初始活动。回合、session、generation 变化及失败加载不会重置历史。观测到第 65 个不同的 ID 后，关联会阻断，直到使用新的物理传输。未记录 ID 的请求此时也须具备已核实的上下文，缺失或无效时取消。已记录为非 MCP 的 ID 若没有 MCP 审批标记，仍按普通权限规则处理。不淘汰、不自动换连接或重试。这不保证 64 次可用许可或无限会话。其他 provider 权限仍是未受信请求数据，由应用承担精确策略。
+每条物理传输最多登记 64 个不同的 Codex 工具调用 ID。只要 ID 有效，即使初始活动
+不可用或与 MCP 无关也会计数。切换回合、会话、代际或加载失败都不会重置计数。
+第 65 个不同的有效 ID 会阻断关联，直到建立新的物理传输。此时，未分类的 ID 必须
+提供已核实的上下文。已登记为非 MCP 的 ID 在请求没有 MCP 审批标记时仍按普通流程
+处理。系统不会淘汰旧项、自动换连接或重试。
 
-这些 API 随 SoulACP 0.2.7 发布。使用前应核对已安装版本及其 API。权限处理器不是宿主服务全局禁止开关，也不是人类业务授权门。
+在 0.2.8 中，显式传入空值、无效或超出预算的 `toolCallId` 均不能走普通审批路径。
+临时更改提供方配置时，Codex 的 MCP 校验仍然生效。若调用完成、失败、调用 ID 重复或
+参数冲突导致审批失效，恢复原提供方也不会让该审批重新生效。提供方不匹配期间首次识别的
+MCP 调用，即使缺少审批标记，仍须核实上下文。若客户端发出提示时提供方就已不匹配，
+之后恢复配置也无法为该回合建立有效的 MCP 审批上下文。
+
+来自其他提供方的权限数据仍须视作不可信输入，由应用执行自己的授权策略。
+
+权限处理器和 Codex 上下文 API 从 SoulACP 0.2.7 起可用。权限请求通过并不代表
+用户已经同意业务操作。
 
 `pool_size` 不是并发上限。物理容量由每个 pool 实例自己的
 `pool_max_connections` 约束。每个 `ManagedSession` 实例按 `provider:model` key
@@ -705,8 +783,8 @@ session-affinity cache 的作用。同一个指定 session ID 同一时刻只允
 生命周期策略；需要改变策略时应创建新的 pool。
 
 由 `ACPConfig.from_env()` 解析的布尔配置变量接受 `true/false`、`1/0`、
-`yes/no` 或 `on/off`；非法值会
-抛出 `ValueError`，不会静默当成 False。OpenClaw 默认不传 `--session`，
+`yes/no` 或 `on/off`。空字符串沿用默认值，其他非法值会
+抛出 `ValueError`。OpenClaw 默认不传 `--session`，
 每个 ACP bridge 因此使用隔离 session key；设置 `OPENCLAW_SESSION_KEY`
 表示调用方明确选择 OpenClaw 的共享/挂接 session 路由。
 配置错误只报告字段和约束，不回显原始输入；非法数值环境变量会抑制原始解析异常链。
@@ -788,10 +866,15 @@ HTTP/SSE MCP server 只有在 Agent 声明
 
 ### 从环境变量读取
 
-`ACPConfig()`使用构造器默认值及显式参数，不自动读取`ACP_*`。
-`ACPConfig.from_env()`读取进程环境，显式关键字参数优先。SoulACP不会加载
-`.env`文件；调用应用或shell须在构造配置前加载所需值。不要为排查设置而打印
-整个环境。
+`ACPConfig()` 使用构造器默认值及显式参数，不自动读取 `ACP_*`。
+`ACPConfig.from_env()` 先解析进程环境，再用显式关键字参数覆盖对应设置。
+因此即使显式传参，格式错误的布尔值或数值仍可能触发 `ValueError`。
+SoulACP 不会加载 `.env` 文件。请在构造配置前由调用应用或 shell 加载所需值，
+不要为排查设置而打印整个环境。
+
+切换提供方时，请同时设置 `ACP_PROVIDER` 和 `ACP_MODEL`。仅设置
+`ACP_PROVIDER=codex` 时，模型默认值仍为 `claude-acp/sonnet`。
+如需由 Codex 自行选择模型，请设置 `ACP_MODEL=codex-acp/default`。
 
 ```python
 import asyncio
@@ -821,10 +904,17 @@ SoulACP 对该请求跳过自动重试或切换提供方，避免重放结果未
 对于流式 API，调用方处理一个已经 yield 的分片所花时间，不会再计入生成器侧的
 prompt deadline；但仍在进行中的原生 ACP `session/prompt` RPC 会保留原始端到端
 deadline。
-单个出站 RPC 被取消或超时时，soulacp 会先尽力发送标准
-`$/cancel_request` notification。收到 Agent 的 `$/cancel_request` 后，只会在
-匹配的 host request 尚未开始回复时取消，并返回 JSON-RPC `-32800`；prompt
-超时仍会退休 transport，防止迟到响应进入后续 lease。
+
+出站 RPC 被取消或超时时，SoulACP 会尝试发送 `$/cancel_request`。
+提示请求超时后会停用原传输，防止迟到的响应进入后续租约。
+
+收到 `$/cancel_request` 时，SoulACP 只取消原连接上仍在处理的匹配请求，并释放其权限上下文。
+回复开始前，若原连接仍可写，尝试回复一次 `-32800`。回复开始后，首次取消会触发内部通知，
+原回复继续发送。重复取消不会导致二次回复。
+
+在标准异步传输上，只有 `write()` 返回且复核原管道仍有效、可写，才会发出本地结果写出通知。
+随后执行的 `drain()` 仍可能失败。通知不授予权限，也不代表对端已经收到结果。
+错误帧和 OpenCode 独立的同步发送路径不发出此通知。
 
 Windows 上，标准 Claude 和 Codex 客户端断开时向适配器发送 EOF，最多等待八秒。
 超时后连接池保留同一个进程及其槽位。仍在运行的 Host 终端保留登记，确认自然
@@ -914,6 +1004,27 @@ Host 服务。Windows 直系 EOF 等待超时可能保留同一个仍存活的 C
 只拥有直接子进程；terminal wait 以该直接子进程退出为准，只提供有界的输出排空窗口。
 需要保证后代进程清理时，应使用 OS job/container 隔离。
 
+**本地终端取证。** 从 `soulacp.services` 导入 `TerminalService`。
+如果你的代码通过 `created = await service.create(...)` 创建终端，请用
+`terminal_id = created["terminalId"]` 取出 ID，在原实例和原事件循环中绑定一次。
+用 `loop = asyncio.get_running_loop()` 获取事件循环后，调用
+`owner = service.bind_evidence(terminal_id, deadline=loop.time() + 5.0)`。
+截止时间须为该循环时钟上的有限浮点数。此接口不新增 ACP RPC。
+
+**绑定后立即开始收集。** 即使调用方从未等待回执，收集任务也会自动释放终端。
+到达截止时间时，若直接子进程仍在运行，清理过程可能调用 `terminate()`，必要时还会
+调用 `kill()` 强制结束。清理可能持续到截止时间之后。成功释放会使终端 ID 失效。
+
+用 `await owner.collect()` 可重复取得同一份不可变回执。取消一次等待不会中止收集。
+应分别核对 `timed_out` 与 `exit_code`。只有确认是同一个进程对象、释放成功且输出读至 EOF
+并未截断时，才能取得回执。输出被截断或无法确认退出与截止时间的先后顺序时，会抛出
+`soulacp.services.terminal_service` 中的 `TerminalEvidenceUnavailable`。
+另行调用 `release()` 或 `kill()` 可能使待收集的结果失效。
+关闭服务会立即使尚未完成的观察失效，即使随后清理失败。
+释放失败时保留原终端登记，供后续显式清理。
+
+回执中的 `output` 是合并标准输出和标准错误后的原始字节。默认显示会隐藏输出，显式读取和序列化仍可能暴露内容，请妥善保护。
+
 ### 连接池统计与 OpenTelemetry
 
 `get_stats()` 保留旧字段，并增加 closed/idle/active/checking/closing 状态、
@@ -949,6 +1060,7 @@ stderr、user ID 和 cache path。`RPCError`、`ACPProviderError`与`ACPProtocol
 部分输出是原始响应内容，不是已脱敏诊断字段，须按私人应用数据保护。
 Claude模型选择值默认不写日志；敏感日志显式启用时对其转义，换行不会另起日志行。
 
+如需报告漏洞，请使用[私密安全报告渠道](https://github.com/AIXP-Labs/SoulACP/security/advisories/new)。
 分享 issue、trace 或测试报告前，必须移除凭据、认证 header、cookie、prompt/response、
 session ID、个人路径和身份信息。不要附上 `.env`、provider 认证文件、session
 缓存、原始配置/状态对象或 `format_diagnostic(include_sensitive=True)` 的输出。
@@ -1013,15 +1125,35 @@ python -m pytest tests/ -W error -v --cov=soulacp --cov-branch --cov-report=term
 
 # 离线交接回归，不调用已认证的 CLI
 python -m pytest tests/test_resume_test_lifecycle.py -W error -v
+```
 
-# 集成测试（需要安装并认证对应 CLI）
-python -m pytest --run-integration tests/test_integration.py -W error -v          # Claude Code
-python -m pytest --run-integration tests/test_integration_gemini.py -W error -v   # Gemini
-python -m pytest --run-integration tests/test_integration_codex.py -W error -v    # Codex
+**可选的真实集成测试。** 带 `--run-integration` 的命令可能使用真实账号、产生费用、
+运行工具并更改缓存的凭据。请在可信工作区中，只运行已安装且配有经批准的测试身份的
+CLI 所对应的测试。即使设置了 `ACP_AUTO_APPROVE=false`，部分测试仍会使用
+`ACPConfig()` 的默认值，包括自动批准。运行 Gemini 或完整测试集前，请先阅读
+[Gemini 认证警示](#gemini)。
 
+```bash
+# Claude Code
+python -m pytest --run-integration tests/test_integration.py -W error -v
+```
+
+```bash
+# Gemini
+python -m pytest --run-integration tests/test_integration_gemini.py -W error -v
+```
+
+```bash
+# Codex
+python -m pytest --run-integration tests/test_integration_codex.py -W error -v
+```
+
+```bash
 # 单元 + 集成 + stdio 压测
 python -m pytest --run-integration tests/ -W error -v
+```
 
+```bash
 # CI 使用的静态检查
 python -m ruff check src/soulacp/ tests/ examples/ tools/
 python -m ruff format --check src/soulacp/ tests/ examples/ tools/
@@ -1029,11 +1161,22 @@ python -m pyright
 # 源码类型完整度检查（Bash）
 PYTHONPATH=src python -m pyright --verifytypes soulacp --ignoreexternal
 python -m bandit -q -r src/soulacp
+```
 
-# 在全新且不存在的目录构建，不与历史发布混用
-python tools/build_release.py --outdir dist/0.2.7
-python -m twine check dist/0.2.7/soulacp-0.2.7-py3-none-any.whl dist/0.2.7/soulacp-0.2.7.tar.gz
-python tools/check_sdist.py dist/0.2.7/soulacp-0.2.7.tar.gz
+```bash
+# 仅供本地预览，请使用尚不存在的新目录
+python tools/build_release.py --outdir dist/0.2.8-local
+python -m twine check dist/0.2.8-local/soulacp-0.2.8-py3-none-any.whl dist/0.2.8-local/soulacp-0.2.8.tar.gz
+python tools/check_sdist.py dist/0.2.8-local/soulacp-0.2.8.tar.gz
+```
+
+正式构建前，请按下方的发布身份清单复核源码清单。以下命令使用全新输出目录，
+并通过 `--source-manifest` 指定已复核的清单文件。
+
+```bash
+python tools/build_release.py --outdir dist/0.2.8 --source-manifest ../release-source-manifest.json
+python -m twine check dist/0.2.8/soulacp-0.2.8-py3-none-any.whl dist/0.2.8/soulacp-0.2.8.tar.gz
+python tools/check_sdist.py dist/0.2.8/soulacp-0.2.8.tar.gz
 ```
 
 在原生 PowerShell 中，其他静态检查命令照常运行，源码类型完整度检查改用以下命令。
@@ -1184,7 +1327,7 @@ AIXP Labs 开发并维护以下核心项目：
 
 ---
 
-Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.7. www.soulacp.dev
+Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.8. www.soulacp.dev
 
 <a id="values-philosophy"></a>
 

@@ -36,14 +36,17 @@ def _assert_support_contract(project, workflow):
         loader.dispose()
     job = parsed["jobs"].get("test")
     assert job, "the existing test job is missing"
+    assert job["runs-on"] == "${{ matrix.os }}" and "if" not in job
     strategy = job["strategy"]
+    assert "exclude" not in strategy["matrix"]
     for key, expected in (("python-version", VERSIONS), ("os", PLATFORMS)):
         assert sorted(strategy["matrix"][key]) == expected, "test matrix lost or duplicated a supported target"
     assert any(step.get("with", {}).get("python-version") == "${{ matrix.python-version }}" for step in job["steps"])
     assert strategy["fail-fast"] is False
     assert "continue-on-error" not in job
-    commands = [step.get("run", "") for step in job["steps"]]
-    assert any("pytest tests/ -W error" in command and "--cov-branch" in command for command in commands)
+    tests = [step for step in job["steps"] if "pytest tests/ -W error" in step.get("run", "")]
+    assert len(tests) == 1 and "--cov-branch" in tests[0]["run"]
+    assert "if" not in tests[0] and "continue-on-error" not in tests[0]
 
 
 def _valid_inputs():
@@ -55,6 +58,7 @@ def _valid_inputs():
         [
             "jobs:",
             "  test:",
+            "    runs-on: ${{ matrix.os }}",
             "    strategy:",
             "      fail-fast: false",
             "      matrix:",
@@ -102,6 +106,10 @@ def test_support_contract_accepts_the_complete_strict_matrix():
         "interpreter_not_bound",
         "missing_job",
         "ambiguous_matrix",
+        "excluded_target",
+        "fixed_runner",
+        "skip_test_step",
+        "ignore_test_failure",
     ],
 )
 def test_support_contract_rejects_missing_targets_or_relaxed_gates(mutation):
@@ -135,6 +143,13 @@ def test_support_contract_rejects_missing_targets_or_relaxed_gates(mutation):
         workflow = workflow.replace("${{ matrix.python-version }}", '"3.12"')
     elif mutation == "missing_job":
         workflow = workflow.replace("  test:", "  other:")
+    elif mutation == "excluded_target":
+        workflow = workflow.replace("      matrix:", "      matrix:\n        exclude: [{os: windows-latest}]")
+    elif mutation == "fixed_runner":
+        workflow = workflow.replace("${{ matrix.os }}", "ubuntu-latest")
+    elif mutation in {"skip_test_step", "ignore_test_failure"}:
+        field = "if: false" if mutation == "skip_test_step" else "continue-on-error: true"
+        workflow = workflow.replace("- run: pytest", f"- {field}\n        run: pytest")
     elif mutation == "ambiguous_matrix":
         workflow = workflow.replace("        python-version:", "        python-version: []\n        python-version:")
     with pytest.raises(AssertionError):

@@ -95,7 +95,7 @@ def test_hook_floors_apply_only_on_supported_python():
     }
     standalone = requirements("requirements-hooks.txt")
     assert hooks.keys() == standalone.keys() == {"pre-commit", "filelock"}
-    for name, floor in (("filelock", "4.2.1"), ("pre-commit", "4.6.0")):
+    for name, floor in (("filelock", "4.3.0"), ("pre-commit", "4.6.0")):
         req = hooks[name]
         assert str(req.specifier) == str(standalone[name].specifier) == f">={floor}"
         assert req.marker is not None
@@ -137,6 +137,16 @@ def test_ci_keeps_test_matrix_read_only_and_provider_free():
             assert options[options.index("-m") + 1] == "not integration"
             tested += 1
     assert tested == 3
+
+
+def test_ci_runs_hooks_with_the_audited_minimum_interpreter():
+    quality = commands(workflow()["jobs"]["quality"])
+    assert not any("[dev,hooks]" in command for command in quality)
+    assert 'hook_env="$RUNNER_TEMP/soulacp-hook-floor"' in quality
+    audit = next(command for command in quality if "tools/audit_env.py" in command)
+    assert audit.startswith('"$hook_env/bin/python" ')
+    hook = 'make hooks HOOKS_PYTHON="$RUNNER_TEMP/soulacp-hook-floor/bin/python"'
+    assert quality.index(audit) < quality.index(hook)
 
 
 def test_ci_resolves_fresh_environments_without_exact_tool_versions():

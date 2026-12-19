@@ -380,7 +380,7 @@ class OpenCodeACPClient(ACPClientBase):
             raise ConnectionError("OpenCode not connected")
 
         self._check_authentication_rpc(method, params)
-        params = self._normalize_rpc_params(method, params)
+        params = self._normalize_rpc_params(method, params, enable_host_services=self.host_services_enabled)
         params = self._apply_configured_session_params(method, params)
 
         if timeout is None:

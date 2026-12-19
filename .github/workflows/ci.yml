@@ -21,10 +21,31 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
-      - name: Install dependencies
-        run: pip install -e ".[dev,hooks]"
+      - name: Compare tracked package files with reviewed release inputs
+        run: |
+          python -I - <<'PY'
+          import subprocess
+          from pathlib import Path
+
+          raw = subprocess.check_output(["git", "ls-files", "-z", "--", "src/soulacp/"])
+          tracked = set(raw.decode("utf-8").rstrip("\0").split("\0"))
+          inputs = Path("tools/sdist-inputs.txt").read_text(encoding="utf-8").splitlines()
+          reviewed = {path for path in inputs if path.startswith("src/soulacp/")}
+          if not reviewed or tracked != reviewed:
+              raise SystemExit("Tracked package files differ from reviewed release inputs")
+          PY
+      - name: Install development dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Audit minimum repository-hook resolution
+        run: |
+          python -m pip --isolated install "uv>=0.13.7"
+          hook_env="$RUNNER_TEMP/soulacp-hook-floor"
+          uv venv --no-config --python "$(command -v python)" "$hook_env"
+          uv pip install --no-config --python "$hook_env/bin/python" --resolution lowest-direct -r requirements-hooks.txt
+          uv pip check --no-config --python "$hook_env/bin/python"
+          "$hook_env/bin/python" -I -B tools/audit_env.py --expect pre-commit --cache-dir "$RUNNER_TEMP/soulacp-pip-audit-hooks"
       - name: Repository hooks
-        run: make hooks HOOKS_PYTHON="$(command -v python)"
+        run: make hooks HOOKS_PYTHON="$RUNNER_TEMP/soulacp-hook-floor/bin/python"
       - name: Ruff check
         run: ruff check src/soulacp/ tests/ examples/ tools/
       - name: Ruff format
@@ -43,14 +64,6 @@ jobs:
         run: python -m twine check dist/ci-build/*
       - name: Verify source distribution inputs
         run: python tools/check_sdist.py dist/ci-build/*.tar.gz
-      - name: Audit minimum repository-hook resolution
-        run: |
-          python -m pip --isolated install "uv>=0.13.7"
-          hook_env="$RUNNER_TEMP/soulacp-hook-floor"
-          uv venv --no-config --python "$(command -v python)" "$hook_env"
-          uv pip install --no-config --python "$hook_env/bin/python" --resolution lowest-direct -r requirements-hooks.txt
-          uv pip check --no-config --python "$hook_env/bin/python"
-          "$hook_env/bin/python" -I -B tools/audit_env.py --expect pre-commit --cache-dir "$RUNNER_TEMP/soulacp-pip-audit-hooks"
 
   minimum-dependencies:
     env:

@@ -3,6 +3,7 @@
 import ast
 import os
 import re
+import textwrap
 import unicodedata
 from collections import Counter
 from pathlib import Path
@@ -15,6 +16,7 @@ from soulacp import ACPConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 READMES = [ROOT / "README.md", ROOT / "README_CN.md"]
+FENCED_CODE = re.compile(r"^ {0,3}```([^\n]*)\n(.*?)^ {0,3}```[ \t]*$", re.MULTILINE | re.DOTALL)
 PROJECTS = (
     "HSAW",
     "AIZP",
@@ -78,7 +80,7 @@ def quality_commands(document):
 
 
 def technical_sections(document):
-    without_fences = re.sub(r"(?ms)^```[^\n]*\n.*?^```", "", document)
+    without_fences = FENCED_CODE.sub("", document)
     headings = list(re.finditer(r"(?m)^(#{1,6}) .+$", without_fences))
     result = []
     for index, heading in enumerate(headings):
@@ -92,7 +94,8 @@ def technical_sections(document):
 
 def executable_examples(document):
     result = []
-    for language, body in re.findall(r"(?ms)^```([^\n]*)\n(.*?)^```", document):
+    for language, body in FENCED_CODE.findall(document):
+        body = textwrap.dedent(body)
         if language == "python":
             result.append((language, ast.dump(ast.parse(body), include_attributes=False)))
         elif language in {"bash", "powershell"}:
@@ -257,7 +260,7 @@ def test_maintainer_template_distinguishes_qualification_scopes():
 
 def heading_ids(document):
     """GitHub-style fragments for the headings used by these repository docs."""
-    text = re.sub(r"(?ms)^```[^\n]*\n.*?^```", "", document)
+    text = FENCED_CODE.sub("", document)
     result = set(re.findall(r'<a\s+id="([^"]+)"', text))
     counts = Counter()
     for title in re.findall(r"(?m)^#{1,6} (.+)$", text):
@@ -368,7 +371,7 @@ def test_documented_programmatic_config_constructs_without_launching_provider(pa
 
 
 def paragraph_technical_sections(document):
-    without_fences = re.sub(r"(?ms)^```[^\n]*\n.*?^```", "", document)
+    without_fences = FENCED_CODE.sub("", document)
     headings = list(re.finditer(r"(?m)^(#{1,6}) .+$", without_fences))
     result = []
     for index, heading in enumerate(headings):
@@ -510,6 +513,15 @@ def test_contribution_guides_include_untracked_hooks_and_verifier_origin(name):
 def test_bilingual_contribution_commands_match():
     en, cn = [(ROOT / name).read_text(encoding="utf-8") for name in ("CONTRIBUTING.md", "CONTRIBUTING_CN.md")]
     assert executable_examples(en) == executable_examples(cn)
+    assert technical_sections(en) == technical_sections(cn)
+    assert paragraph_technical_sections(en) == paragraph_technical_sections(cn)
+
+
+@pytest.mark.parametrize("indent", ["", " ", "  ", "   "])
+def test_list_examples_include_release_commands(indent):
+    example = f"{indent}```bash\n{indent}python tools/build_release.py --source-manifest inputs.json\n{indent}```\n"
+    assert executable_examples(example) == [("bash", ("python tools/build_release.py --source-manifest inputs.json",))]
+    assert executable_examples(example) != executable_examples(example.replace("inputs.json", "unexpected.json"))
 
 
 def test_security_and_governance_document_current_migration_boundaries():

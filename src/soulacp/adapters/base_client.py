@@ -17,7 +17,7 @@ from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, TypeGuard, cast
 
 from soulacp._async import wait_for_owned
 from soulacp._graceful import OwnedProcessEOF
@@ -295,9 +295,18 @@ class _PermissionTurnState:
     origin_session_generation: int | None = None
     origin_prompt_id: int | None = None
     origin_lifecycle: _RPCLifecycle | None = dataclass_field(default=None, repr=False)
+    origin_provider_matched: bool = False
     origin_invalid: bool = False
     origins: dict[str, _PermissionOriginEntry] = dataclass_field(default_factory=dict, repr=False)
     origin_claims: dict[int | str | None, _PermissionOriginEntry] = dataclass_field(default_factory=dict, repr=False)
+
+
+@dataclass(slots=True)
+class _HostRequestState:
+    transport: object | None = dataclass_field(repr=False)
+    owner: asyncio.Task[Any] | None = dataclass_field(default=None, repr=False)
+    cancelled: bool = False
+    replying: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -656,6 +665,7 @@ class ACPClientBase(ABC):
 
     def __init__(self, config: ACPConfig) -> None:
         self.config = config
+        self._host_services_enabled = config.enable_host_services is True
         self._auth_method_id = config.auth_method_id
         self._auth_provider = config.provider
         self._explicit_auth_attempted = False
@@ -721,7 +731,7 @@ class ACPClientBase(ABC):
         self._reader_tasks: list[asyncio.Task] = []
         self._request_tasks: set[asyncio.Task[None]] = set()
         self._request_tasks_by_id: dict[int | str | None, asyncio.Task[None]] = {}
-        self._request_reply_started: set[int | str | None] = set()
+        self._host_requests: dict[int | str | None, _HostRequestState] = {}
         self._terminal_wait_request_ids: set[int | str | None] = set()
 
         # Inflight RPC tracking (msg_id -> (method, start_ts)) for error context
@@ -738,18 +748,18 @@ class ACPClientBase(ABC):
         # dict without subclassing.
         self._update_callback: Callable[[dict], None] | None = None
 
-        # Host services for CLI subprocess requests
-        cwd = config.cwd or os.getcwd()
-        self._fs_service = FSService(cwd, config.additional_directories)
-        self._terminal_service = TerminalService(
-            cwd,
-            config.additional_directories,
-            inherit_parent_env=config.inherit_parent_env,
-        )
+        self._fs_service: FSService | None = None
+        self._terminal_service: TerminalService | None = None
+        self._initialize_host_services()
 
     # ------------------------------------------------------------------
     # Properties
     # ------------------------------------------------------------------
+
+    @property
+    def host_services_enabled(self) -> bool:
+        """Return the effective filesystem and terminal policy for this client."""
+        return self._host_services_enabled
 
     @property
     def session_id(self) -> str | None:
@@ -1017,8 +1027,7 @@ class ACPClientBase(ABC):
         turn = self._permission_turn
         session_id = params.get("sessionId")
         if (
-            self.config.provider != "codex"
-            or self._auth_provider != "codex"
+            self._auth_provider != "codex"
             or not turn.active
             or turn.cancelled
             or turn.origin_invalid
@@ -1038,6 +1047,7 @@ class ACPClientBase(ABC):
             self._permission_origin_seen.clear()
             self._permission_origin_blocked = False
         self._permission_origin_scope = (transport, self._session_state_generation, session_id)
+        turn.origin_provider_matched = self.config.provider == "codex"
         turn.origin_transport = transport
         turn.origin_session_id = session_id
         turn.origin_session_generation = self._session_state_generation
@@ -1045,12 +1055,15 @@ class ACPClientBase(ABC):
         turn.origin_lifecycle = lifecycle
 
     def _permission_origin_current(self, turn: _PermissionTurnState) -> bool:
+        return turn.origin_provider_matched and self.config.provider == "codex" and self._permission_origin_live(turn)
+
+    def _permission_origin_live(self, turn: _PermissionTurnState) -> bool:
+        """Keep observing the bound Codex stream even if the mutable provider changes."""
         mid = turn.origin_prompt_id
         lifecycle = turn.origin_lifecycle
         pending = self._pending.get(mid) if mid is not None else None
         return bool(
-            self.config.provider == "codex"
-            and self._auth_provider == "codex"
+            self._auth_provider == "codex"
             and turn is self._permission_turn
             and turn.active
             and not turn.cancelled
@@ -1088,20 +1101,26 @@ class ACPClientBase(ABC):
             raise ValueError("Invalid permission activity fields")
         return _freeze_permission_params(value)
 
+    @staticmethod
+    def _valid_permission_call_id(call_id: object) -> TypeGuard[str]:
+        if type(call_id) is not str or not call_id:
+            return False
+        try:
+            _freeze_permission_params({"toolCallId": call_id})
+        except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+            return False
+        return True
+
     def _observe_permission_origin(self, params: dict, update: dict) -> None:
         """Freeze validated live activity before any application callback runs."""
         turn = self._permission_turn
-        if not self._permission_origin_current(turn) or params.get("sessionId") != self.session_id:
+        if not self._permission_origin_live(turn) or params.get("sessionId") != self.session_id:
             return
         kind = update.get("sessionUpdate")
         if kind not in {"tool_call", "tool_call_update"}:
             return
         call_id = update.get("toolCallId")
-        if type(call_id) is not str or not call_id:
-            return
-        try:
-            _freeze_permission_params({"toolCallId": call_id})
-        except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+        if not self._valid_permission_call_id(call_id):
             return
         entry = turn.origins.get(call_id)
         if kind == "tool_call":
@@ -1118,6 +1137,9 @@ class ACPClientBase(ABC):
                 self._invalidate_permission_contexts(turn)
                 return
             self._permission_origin_seen[call_id] = is_mcp
+            # Keep classification for unmarked requests, but never mint authority across a mismatch.
+            if not self._permission_origin_current(turn):
+                return
             if not is_mcp or update.get("kind") != "execute" or update.get("status") not in {"pending", "in_progress"}:
                 return
             try:
@@ -1152,13 +1174,16 @@ class ACPClientBase(ABC):
             return True
         if self._auth_provider != "codex":
             return False
-        if self._has_mcp_approval_marker(params):
+        if self.config.provider != "codex" or self._has_mcp_approval_marker(params):
             return True
         # An observed MCP ID on this transport stays subject to the context gate.
         # Saturation also prevents classifying unrecorded IDs as ordinary.
         scope = self._permission_origin_scope
         call = params.get("toolCall")
         call_id = call.get("toolCallId") if type(call) is dict else None
+        # An explicit ID outside the activity budget cannot identify an ordinary call.
+        if type(call) is dict and "toolCallId" in call and not self._valid_permission_call_id(call_id):
+            return True
         return (
             scope is not None
             and scope[0] is self.process
@@ -1275,7 +1300,7 @@ class ACPClientBase(ABC):
     ) -> None:
         config = self.config
         handler = config.permission_handler
-        transport, generation, session_id = self.process, self._session_state_generation, self.session_id
+        transport, generation, session_id = self._transport_identity(), self._session_state_generation, self.session_id
         owner = self._request_tasks_by_id.get(mid)
         result: dict[str, Any] = {"outcome": {"outcome": "cancelled"}}
         request: PermissionRequest | None = None
@@ -1284,7 +1309,7 @@ class ACPClientBase(ABC):
         def current(*, check_context: bool = True) -> bool:
             return (
                 self._connected
-                and self.process is transport
+                and self._transport_identity() is transport
                 and self.session_id == session_id
                 and params.get("sessionId") == session_id
                 and isinstance(session_id, str)
@@ -1362,12 +1387,12 @@ class ACPClientBase(ABC):
             finally:
                 if stop_waiter is not None:
                     stop_waiter.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await stop_waiter
+                    # Collect the waiter's own cancellation without swallowing the caller's.
+                    await asyncio.gather(stop_waiter, return_exceptions=True)
 
         # Never reply to an old transport, or to a reused request ID now owned
         # by somebody else. A stale turn on the same transport is cancelled.
-        if not self._connected or self.process is not transport:
+        if not self._connected or self._transport_identity() is not transport:
             return
         if owner is not None and self._request_tasks_by_id.get(mid) is not owner:
             return
@@ -2713,30 +2738,36 @@ class ACPClientBase(ABC):
             # cleanup still fails. Retry before replacing the old service so
             # process ownership cannot be lost during reconnect.
             await self._close_host_services()
-        cwd = self.config.cwd or os.getcwd()
-        self._fs_service = FSService(cwd, self.config.additional_directories)
-        self._terminal_service = TerminalService(
-            cwd,
-            self.config.additional_directories,
-            inherit_parent_env=self.config.inherit_parent_env,
-        )
-        self._host_services_need_cleanup = True
+        self._initialize_host_services()
+        self._host_services_need_cleanup = self.host_services_enabled
+
+    def _initialize_host_services(self) -> None:
+        if self.host_services_enabled:
+            cwd = self.config.cwd or os.getcwd()
+            self._fs_service = FSService(cwd, self.config.additional_directories)
+            self._terminal_service = TerminalService(
+                cwd,
+                self.config.additional_directories,
+                inherit_parent_env=self.config.inherit_parent_env,
+            )
 
     async def _close_host_services(self) -> None:
         async with self._host_cleanup_lock:
-            if self._direct_eof_timeout is not None:
+            terminal = self._terminal_service
+            if terminal is not None and self._direct_eof_timeout is not None:
                 self._host_services_need_cleanup = True
-                self._terminal_service._seal_for_graceful_close()
+                terminal._seal_for_graceful_close()
             request_tasks = [task for task in self._request_tasks if task is not asyncio.current_task()]
             for task in request_tasks:
                 task.cancel()
-            await self._terminal_service.close()
+            if terminal is not None:
+                await terminal.close()
             if request_tasks:
                 await asyncio.gather(*request_tasks, return_exceptions=True)
             self._request_tasks.clear()
             self._request_tasks_by_id.clear()
             self._permission_request_states.clear()
-            self._request_reply_started.clear()
+            self._host_requests.clear()
             self._terminal_wait_request_ids.clear()
             self._host_services_need_cleanup = False
 
@@ -3079,7 +3110,7 @@ class ACPClientBase(ABC):
 
         self._check_authentication_rpc(method, params)
 
-        params = self._normalize_rpc_params(method, params)
+        params = self._normalize_rpc_params(method, params, enable_host_services=self.host_services_enabled)
         params = self._apply_configured_session_params(method, params)
 
         process = self.process
@@ -3189,13 +3220,16 @@ class ACPClientBase(ABC):
             return result
 
     @staticmethod
-    def _normalize_rpc_params(method: str, params: dict) -> dict:
+    def _normalize_rpc_params(method: str, params: dict, *, enable_host_services: bool = True) -> dict:
         """Apply common ACP v1 request requirements once for every adapter."""
         if method == "initialize":
             normalized = copy.deepcopy(params)
             capabilities = normalized.setdefault("clientCapabilities", {})
             if not isinstance(capabilities, dict):
                 return normalized
+            if not enable_host_services:
+                capabilities.pop("fs", None)
+                capabilities.pop("terminal", None)
             session = capabilities.setdefault("session", {})
             if not isinstance(session, dict):
                 return normalized
@@ -3248,29 +3282,41 @@ class ACPClientBase(ABC):
 
     async def _send_result(self, msg_id: int | str | None, result: Any) -> None:
         """Send a JSON-RPC success response back to the subprocess."""
+        await self._write_host_reply({"jsonrpc": "2.0", "id": msg_id, "result": result})
+
+    async def _write_host_reply(self, frame: dict) -> None:
         process = self.process
-        stdin = process.stdin if process is not None else None
-        if not self.is_connected or stdin is None:
+        if not self.is_connected or process is None or process.stdin is None:
             return
-        resp = _encode_json_line({"jsonrpc": "2.0", "id": msg_id, "result": result})
-        stdin.write(resp)
+        stdin = process.stdin
+        # Closing asyncio pipes may silently discard a write. In-memory pipes
+        # without is_closing report failure through write/drain instead.
+        closing = getattr(stdin, "is_closing", None)
+        if closing is not None and closing():
+            raise ConnectionError("ACP stdin closed")
+        stdin.write(_encode_json_line(frame))
+        if (
+            not self.is_connected
+            or self.process is not process
+            or process.stdin is not stdin
+            or (closing is not None and closing())
+        ):
+            raise ConnectionError("ACP response transport closed or changed")
+        if "result" in frame:
+            self._on_host_result_written(frame["id"])
         await wait_for_owned(stdin.drain(), self.config.timeout_connect)
+
+    def _on_host_result_written(self, msg_id: int | str | None) -> None:
+        """Synchronous notification after write, before drain. Not delivery confirmation."""
+        return
+
+    def _on_reply_cancel_requested(self, msg_id: int | str | None) -> None:
+        """Expose cancellation during a reply without sending another response."""
+        return
 
     async def _send_error(self, msg_id: int | str | None, code: int, message: str) -> None:
         """Send a JSON-RPC error response back to the subprocess."""
-        process = self.process
-        stdin = process.stdin if process is not None else None
-        if not self.is_connected or stdin is None:
-            return
-        resp = _encode_json_line(
-            {
-                "jsonrpc": "2.0",
-                "id": msg_id,
-                "error": {"code": code, "message": message},
-            }
-        )
-        stdin.write(resp)
-        await wait_for_owned(stdin.drain(), self.config.timeout_connect)
+        await self._write_host_reply({"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}})
 
     # ------------------------------------------------------------------
     # Stdout reader + message dispatch
@@ -3454,9 +3500,22 @@ class ACPClientBase(ABC):
             request_id = params["requestId"]
             if not self._is_request_id(request_id):
                 raise ACPProtocolError("$/cancel_request requestId must be null, an int64, or a string")
-            task = self._request_tasks_by_id.get(request_id)
-            if task is not None and request_id not in self._request_reply_started:
-                task.cancel()
+            state = self._host_requests.get(request_id)
+            if (
+                state is not None
+                and not state.cancelled
+                and state.transport is self._transport_identity()
+                and (state.owner is None or not state.owner.done())
+            ):
+                state.cancelled = True
+                permission = self._permission_request_states.get(request_id)
+                if permission is not None:
+                    self._release_permission_context(permission.turn, request_id)
+                if state.replying:
+                    self._on_reply_cancel_requested(request_id)
+                elif state.owner is not None:
+                    state.owner.cancel()
+                # A queued task must enter _run_request to acknowledge cancellation.
             return
 
         # Stream update notifications
@@ -3484,6 +3543,9 @@ class ACPClientBase(ABC):
                 raise ACPProtocolError("JSON-RPC request id must be null, an int64, or a string")
             if request_id in self._request_tasks_by_id:
                 raise ACPProtocolError("duplicate in-flight JSON-RPC request id")
+            if self._host_method_disabled(method):
+                await self._send_error(request_id, -32601, "Host service is disabled for this connection")
+                return
             params = msg.get("params")
             if method == "session/request_permission" or method in self.METHOD_MAP:
                 request_session_id = params.get("sessionId") if isinstance(params, dict) else None
@@ -3509,7 +3571,9 @@ class ACPClientBase(ABC):
                     turn, self._requires_permission_context(permission_params)
                 )
                 self._claim_permission_context(request_id, permission_params, turn)
-            task = asyncio.create_task(self._run_request(msg))
+            state = _HostRequestState(self._transport_identity())
+            self._host_requests[request_id] = state
+            task = asyncio.create_task(self._run_request(msg, state))
             self._request_tasks.add(task)
             self._request_tasks_by_id[request_id] = task
             if method == "terminal/wait_for_exit":
@@ -3623,13 +3687,15 @@ class ACPClientBase(ABC):
 
     def _request_done(self, request_id: int | str | None, task: asyncio.Task[None]) -> None:
         self._request_tasks.discard(task)
-        if self._request_tasks_by_id.get(request_id) is task:
+        owned = self._request_tasks_by_id.get(request_id) is task
+        state = None
+        if owned:
             self._request_tasks_by_id.pop(request_id, None)
+            state = self._host_requests.pop(request_id, None)
+            self._terminal_wait_request_ids.discard(request_id)
             request_state = self._permission_request_states.pop(request_id, None)
             if request_state is not None:
                 self._release_permission_context(request_state.turn, request_id)
-        self._request_reply_started.discard(request_id)
-        self._terminal_wait_request_ids.discard(request_id)
         if not task.cancelled():
             try:
                 error = task.exception()
@@ -3637,7 +3703,8 @@ class ACPClientBase(ABC):
                 error = None
             if error is not None:
                 logger.warning("ACP host request task failed: %s", exception_summary(error))
-                self._schedule_process_cleanup()
+                if owned and (state is None or state.transport is self._transport_identity()):
+                    self._schedule_process_cleanup()
 
     def set_update_callback(self, callback: Callable[[dict], None] | None) -> None:
         """Register a callback for raw ``session/update`` events.
@@ -3792,25 +3859,50 @@ class ACPClientBase(ABC):
     # Request handling (CLI subprocess → host)
     # ------------------------------------------------------------------
 
-    async def _run_request(self, msg: dict) -> None:
-        """Run one host request and acknowledge ACP cancellation after cleanup."""
+    async def _run_request(self, msg: dict, state: _HostRequestState) -> None:
+        """Only the original request may acknowledge its cancellation."""
         request_id = msg["id"]
+        state.owner = asyncio.current_task()
         try:
+            if self._host_requests.get(request_id) is not state or state.transport is not self._transport_identity():
+                return
+            if state.cancelled:
+                raise asyncio.CancelledError
             await self._handle_request(msg)
         except asyncio.CancelledError:
-            if self._connected and request_id not in self._request_reply_started:
-                self._request_reply_started.add(request_id)
-                with suppress(asyncio.CancelledError, Exception):
-                    await self._send_error(request_id, -32800, "Request cancelled")
+            if (
+                self._connected
+                and self._host_requests.get(request_id) is state
+                and state.transport is self._transport_identity()
+                and not state.replying
+            ):
+                state.replying = True
+                await self._send_error(request_id, -32800, "Request cancelled")
             raise
 
+    def _begin_host_reply(self, request_id: int | str | None) -> None:
+        state = self._host_requests.get(request_id)
+        if state is None:
+            return
+        if (
+            state.cancelled
+            or state.replying
+            or state.owner is not asyncio.current_task()
+            or state.transport is not self._transport_identity()
+        ):
+            raise asyncio.CancelledError
+        state.replying = True
+
     async def _send_host_result(self, request_id: int | str | None, result: Any) -> None:
-        self._request_reply_started.add(request_id)
+        self._begin_host_reply(request_id)
         await self._send_result(request_id, result)
 
     async def _send_host_error(self, request_id: int | str | None, code: int, message: str) -> None:
-        self._request_reply_started.add(request_id)
+        self._begin_host_reply(request_id)
         await self._send_error(request_id, code, message)
+
+    def _host_method_disabled(self, method: str) -> bool:
+        return not self.host_services_enabled and method in self.METHOD_MAP
 
     async def _handle_request(self, msg: dict) -> None:
         """Handle JSON-RPC requests from the CLI subprocess.
@@ -3825,6 +3917,9 @@ class ACPClientBase(ABC):
         params = msg.get("params", {})
         if not isinstance(method, str) or not method:
             await self._send_host_error(mid, -32600, "Invalid JSON-RPC request method")
+            return
+        if self._host_method_disabled(method):
+            await self._send_host_error(mid, -32601, "Host service is disabled for this connection")
             return
         if not isinstance(params, dict):
             await self._send_host_error(mid, -32602, "JSON-RPC params must be an object")
@@ -3944,9 +4039,9 @@ class ACPClientBase(ABC):
 
         service_type, action = entry
         try:
-            if service_type == "fs":
+            if service_type == "fs" and self._fs_service is not None:
                 result = await getattr(self._fs_service, action)(**params)
-            elif service_type == "terminal":
+            elif service_type == "terminal" and self._terminal_service is not None:
                 if action != "create":
                     names = [name for name in ("terminalId", "terminal_id") if name in params]
                     if not names or any(not isinstance(params[name], str) for name in names):

@@ -99,6 +99,7 @@ tests/test_documentation_consistency.py
 tests/test_environment.py
 tests/test_fs_cancellation_privacy.py
 tests/test_fs_integrity_errors.py
+tests/test_host_result_written.py
 tests/test_imports.py
 tests/test_integration.py
 tests/test_integration_amp.py
@@ -135,6 +136,7 @@ tests/test_permission_and_config_boundaries.py
 tests/test_pool.py
 tests/test_privacy.py
 tests/test_process_tree_boundaries.py
+tests/test_proposal_only_host_services.py
 tests/test_protocol_diagnostic_privacy.py
 tests/test_python_support.py
 tests/test_read_and_turn_boundaries.py
@@ -153,6 +155,7 @@ tests/test_shutdown_exception_privacy.py
 tests/test_spike_0_5_a_disconnect.py
 tests/test_stress_stdio.py
 tests/test_telemetry.py
+tests/test_terminal_evidence.py
 tests/test_typed_permissions.py
 tests/test_url_host_boundaries.py
 tests/test_windows_graceful_eof.py

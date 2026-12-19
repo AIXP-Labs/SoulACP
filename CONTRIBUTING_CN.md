@@ -1,10 +1,13 @@
 # 贡献 SoulACP
 
+[English](CONTRIBUTING.md)
+
 感谢您有兴趣为 SoulACP 做出贡献！
 
 > ⚠️ **当前阶段的贡献政策**
 >
 > 我们欢迎通过 **GitHub Issues 进行讨论**。
+> 安全漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。
 >
 > **当前不接受外部 Pull Request。** 如果您有任何建议 — bug 报告、功能想法、新适配器建议或改进 — 请通过 Issue 描述。如果我们认为有价值，由维护者实现并在 commit/release notes 中署名感谢您。
 >
@@ -19,7 +22,7 @@
 ### 报告 Issue
 
 - 使用 [GitHub Issues](https://github.com/AIXP-Labs/SoulACP/issues) 报告 bug、提议功能或建议新适配器
-- 新 CLI 适配器请求使用 `new-adapter` 标签
+- 如有添加标签的权限，新 CLI 适配器请求请使用 `new-adapter` 标签
 - bug 报告请附复现步骤和 SoulACP 版本（`python -c "import soulacp; print(soulacp.__version__)"`）
 - 提供清晰的描述和示例
 
@@ -54,7 +57,7 @@
 - 单元测试：`python -m pytest tests/ -W error -m "not integration" -q`
 - 最低支持开发工具链：在新环境运行 [README](README_CN.md#测试) 中的 `lowest-direct` 命令
 - 仓库 hook：使用下方独立 Python >=3.11 环境，校验全部文件，不省略任何 hook
-- 覆盖率同时统计语句和分支；项目配置的阈值作用于二者的综合结果
+- 语句和分支的综合覆盖率须达到 75%
 - 代码风格：`python -m ruff check src/soulacp/ tests/ examples/ tools/` 和 `python -m ruff format --check src/soulacp/ tests/ examples/ tools/`
 - 必须含类型注解（`py.typed` 包）；使用 `python -m pyright` 与
   `PYTHONPATH=src python -m pyright --verifytypes soulacp --ignoreexternal` 在 Bash 中验证。
@@ -64,20 +67,22 @@
 - 分发构建及冷安装检查：遵循下方发布身份清单
 - 0.2.x patch 保持已记录 API 和行为兼容；任何破坏性变更提案须遵循 [GOVERNANCE.md](GOVERNANCE.md) 的版本与迁移审查
 - 不引入必需的 runtime 依赖；OpenTelemetry API 保持可选
-- 开发环境包含OpenTelemetry SDK，用于真实内存导出的异常事件隐私测试；它不是运行时必装依赖。
+- 开发环境包含 OpenTelemetry SDK，用于在内存中实际导出异常事件并验证隐私保护。运行时无需安装该 SDK。
 
-源码CI测试矩阵面向Windows和Ubuntu上的常规有GIL的CPython 3.10至3.15。
-保留全部已有解释器目标和`-W error`，默认集成skip与真实Provider结果分开记录。
+源码 CI 测试矩阵覆盖 Windows 和 Ubuntu 上启用 GIL 的标准 CPython 3.10 至 3.15。
+保留全部已有解释器目标和 `-W error`，分开记录默认跳过的集成测试和真实服务方的测试结果。
 新增版本分类或安装成功不能证明整个矩阵已通过。Windows `3.16-dev` 预览任务使用
 `pytest-asyncio>=2.0.0a1` 运行同一套测试，适配 CPython 3.16 移除的事件循环策略 API。
 Windows 3.15 和 3.16 预览任务准备 PyYAML，缺少兼容 wheel 时用
-`PYYAML_FORCE_LIBYAML=0` 从源码构建。Ubuntu 3.16 已在使用上游源码构建的
-CFFI wheel 的独立本地环境通过。公开开发依赖的安装仍需兼容的 CFFI 发行版，
-通过后才可纳入托管矩阵。
+`PYYAML_FORCE_LIBYAML=0` 从源码构建。Ubuntu 3.16 曾在独立本地环境中使用
+由上游源码构建的 CFFI wheel 通过测试。将其纳入托管矩阵前，须在新环境中验证
+能否使用兼容的公开 CFFI 发行版安装开发依赖。
 
-CI 使用 `-m "not integration"` 选择非提供方测试，单独记录未选的集成用例。
-常规的 12 个解释器组合验证普通解析，另有一个 Windows 预览组合。专用任务在新环境验证最低依赖和两个平台
-的解析结果，并审计这些环境实际安装的第三方包。使用 `uv pip` 和 README 中的依赖下限。
+CI 使用 `-m "not integration"` 排除服务方集成测试，单独记录未选的用例。
+12 个常规组合使用默认依赖解析方式，另有一个 Windows 预览组合。独立任务在
+Ubuntu 的 Python 3.10 环境验证直接开发依赖的最低版本，并在两个平台的
+Python 3.12 新环境验证开发与 hook 依赖，审计这些环境中实际安装的第三方包。
+使用 `uv pip` 和 README 中的依赖下限。
 
 现有语句/分支覆盖率门使用
 `python -m pytest tests/ -W error -m "not integration" --cov=soulacp --cov-branch --cov-report=term`。
@@ -93,7 +98,7 @@ Provider 集成测试需要明确授权、已安装 CLI 和认证，不能只为
 ### 独立仓库 Hook 环境
 
 运行库及开发测试仍支持 Python 3.10。仓库 hook 使用 Python 3.11 或更高版本，
-因为其 virtualenv 依赖所需的安全修复版 filelock 已不支持 3.10。不得通过安装旧版
+因为其 `virtualenv` 依赖所需的安全修复版 `filelock` 已不支持 3.10。不得通过安装旧版
 filelock 或忽略审计告警来合并环境。
 `hooks` extra 在 3.10 上不会安装 hook 工具，不代表该环境能执行 hook；
 全部 hook 命令须使用 >=3.11 的解释器。
@@ -113,23 +118,29 @@ python3.11 -m venv .venv-hooks
 ```
 
 Windows 使用 `py -3.11 -m venv .venv-hooks` 创建环境，将上述解释器路径替换为
-`.venv-hooks\Scripts\python.exe`。审计最低开发环境及 hook 环境中实际安装的第三方包，
-并在独立的 hook 环境执行仓库 hook。
+`.\.venv-hooks\Scripts\python.exe`。审计最低开发环境及 hook 环境中实际安装的第三方包，
+并在独立的 hook 环境执行仓库 hook。上述本地 pip 示例使用默认解析方式。
+CI 质量检查任务通过 `--resolution lowest-direct` 安装直接 hook 依赖的最低版本，
+并用该环境的同一解释器执行审计和 hook。
+
 `make hooks` 使用该独立解释器，不调用 PATH 中的全局 `pre-commit`。
-自定义位置用 `HOOKS_PYTHON="解释器的绝对路径"` 指定；没有 make 时运行
-`python tools/run_hooks.py --python <hook解释器>`。环境缺失或 Python <3.11
-时明确失败，不回落到全局工具。Git 忽略规则覆盖已记录的本地环境及会话缓存位置，
+自定义位置用 `HOOKS_PYTHON="/absolute/path/to/python"` 指定。没有 make 时，
+在 Unix 的 Bash 中运行 `python tools/run_hooks.py --python .venv-hooks/bin/python`，
+在 Windows 的 PowerShell 中运行 `python tools/run_hooks.py --python .\.venv-hooks\Scripts\python.exe`。
+环境缺失或 Python <3.11 时明确失败，不回落到全局工具。
+Git 忽略规则覆盖已记录的本地环境及会话缓存位置，
 不能代替提交前审查。
 
 ### 发布身份与隐私
 
-当前源码目标为 **0.2.7**：
+当前源码目标为 **0.2.8**：
 
 1. 核对 `pyproject.toml`、`src/soulacp/meta.py`、当前文档页脚和当前 CHANGELOG 条目。不要改写历史版本，也不要把日期当上传回执。
 2. 选择全新且不存在的输出目录。受控入口拒绝已有路径并保留失败产物。
    构建时仅将 `tools/sdist-inputs.txt` 已审路径复制到临时源码目录。
    源码包逐件核对这些文件的字节，生成元数据仅允许预期成员。
-   新增或移除发布输入时，同步审查并更新该清单。正式验收时通过
+   新增或移除发布输入时，同步审查并更新该清单。推送前比对 `src/soulacp/`
+   下由 Git 跟踪的路径与清单中的对应部分。CI 只能在上传后核对路径。正式验收时通过
    `--source-manifest` 提供独立审定的 JSON 清单。`files` 数组与
    `tools/sdist-inputs.txt` 的已审路径逐项对应，每项包含 `path`（相对仓库的路径）、
    `bytes`（以整数表示的文件字节数）和 `sha256`（十六进制摘要）。
@@ -139,11 +150,11 @@ Windows 使用 `py -3.11 -m venv .venv-hooks` 创建环境，将上述解释器�
 
    ```bash
    # 普通本地构建
-   python tools/build_release.py --outdir dist/0.2.7-local
+   python tools/build_release.py --outdir dist/0.2.8-local
    # 或使用 make build DIST_DIR=dist/another-new-directory
 
    # 使用已审清单的正式发布构建
-   python tools/build_release.py --outdir dist/0.2.7 --source-manifest ../release-source-manifest.json
+   python tools/build_release.py --outdir dist/0.2.8 --source-manifest ../release-source-manifest.json
    ```
 
 3. 核对两个归档的元数据、包内 `__version__` 和包正文，记录每份文件的 SHA-256
@@ -154,8 +165,8 @@ Windows 使用 `py -3.11 -m venv .venv-hooks` 创建环境，将上述解释器�
    每个环境只执行一条安装命令，并使用实际产物的绝对路径。
 
    ```bash
-   python -I -m pip install --no-cache-dir --no-deps "/path/to/dist/0.2.7/soulacp-0.2.7-py3-none-any.whl"
-   python -I -m pip install --no-cache-dir --no-deps "/path/to/dist/0.2.7/soulacp-0.2.7.tar.gz"
+   python -I -m pip install --no-cache-dir --no-deps "/path/to/dist/0.2.8/soulacp-0.2.8-py3-none-any.whl"
+   python -I -m pip install --no-cache-dir --no-deps "/path/to/dist/0.2.8/soulacp-0.2.8.tar.gz"
    ```
 
    `--no-deps` 跳过项目依赖。安装源码包时可能仍需构建依赖。
@@ -190,8 +201,10 @@ README 和 CONTRIBUTING 同时维护英文和中文版本。Issue 可使用任�
 外部来源主张单独复核；本地链接检查不能证明远端页面或模型可用。旧CHANGELOG条目保留历史。
 
 配置示例须区分`ACPConfig()`与`ACPConfig.from_env()`，不得暗示自动加载`.env`。
-权限示例须区分`session/request_permission`选项选择和`fs/*`、`terminal/*`服务
-策略。Python文件中的纯文档改动须比较去掉文档字符串后的执行AST，并保留运行
+权限示例须区分 `session/request_permission` 选项选择和 `fs/*`、`terminal/*` 服务
+策略。权限处理器优先于自动批准的布尔设置。要禁用宿主回调，请在构造客户端时设置
+`enable_host_services=False`。此设置不会改变 CLI 的操作系统权限。
+Python 文件中的纯文档改动须比较去掉文档字符串后的执行 AST，并保留运行
 回归；文字或链接检查通过不能独自证明行为未变。
 
 ## 行为准则
@@ -206,4 +219,4 @@ Copyright 2026 AIXP Labs AIXP.dev | SoulACP.dev
 
 ---
 
-Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.7. www.soulacp.dev
+Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.8. www.soulacp.dev

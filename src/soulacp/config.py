@@ -521,6 +521,14 @@ class ACPConfig:
     This is not a global host-service deny switch or human business authorization.
     """
 
+    enable_host_services: bool = field(default=True, kw_only=True)
+    """Advertise and serve SoulACP filesystem and terminal callbacks.
+
+    Set to ``False`` when constructing a proposal-only client. The policy is
+    fixed at client construction and is not loaded from environment variables.
+    It does not change MCP configuration or sandbox the ACP child process.
+    """
+
     permission_handler: PermissionHandler | None = field(default=None, repr=False, compare=False, kw_only=True)
     """Explicit async application policy for request-bound one-shot decisions.
 
@@ -640,6 +648,7 @@ class ACPConfig:
             "pool_cross_session_reuse",
             "inherit_parent_env",
             "auto_approve_permissions",
+            "enable_host_services",
             "enable_fallback",
         ):
             if not isinstance(getattr(self, name), bool):

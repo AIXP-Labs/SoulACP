@@ -56,6 +56,24 @@ def load_tool(name):
         ("isolated/.claude/settings.local.json", True),
         (".codex/sessions/session.jsonl", True),
         ("isolated/.codex/history.jsonl", True),
+        ("isolated/.codex/session_index.jsonl", True),
+        ("isolated/.codex/archived_sessions/run.jsonl", True),
+        (".codex/shell_snapshots/start.sh", True),
+        (".codex/config.toml", False),
+        ("isolated/.claude/file-history/id/rev", True),
+        (".claude/backups/state.json", True),
+        (".claude/sessions/id.json", True),
+        ("tests/fixtures/auth.json.bak", True),
+        ("profile/sessions.json.backup", True),
+        ("profile/.credentials.json.backup.1", True),
+        ("profile/credentials.json.bak", True),
+        (".claude.json.bak", True),
+        ("profile/cache.sqlite-wal", True),
+        ("profile/cache.sqlite3-shm", True),
+        ("profile/cache.db-journal", True),
+        ("tests/fixtures/cache.sql", False),
+        ("tests/fixtures/cache.db.example", False),
+        ("tests/fixtures/auth.json.example", False),
         (".claude/projects/project/session.jsonl", True),
         ("isolated/.soulacp/cache.json", True),
         ("examples/nested/sessions.json", True),
@@ -91,6 +109,22 @@ def test_ignore_rules_are_portable_and_do_not_hide_public_inputs(tmp_path, path,
     )
     assert result.returncode in {0, 1}
     assert (result.returncode == 0) is ignored
+
+
+def test_reviewed_public_paths_remain_visible_to_git(tmp_path):
+    paths = (ROOT / "tools/sdist-inputs.txt").read_text(encoding="utf-8").splitlines()
+    (tmp_path / ".gitignore").write_bytes((ROOT / ".gitignore").read_bytes())
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, env=env, check=True, capture_output=True)
+    result = subprocess.run(
+        ["git", "check-ignore", "--no-index", "--stdin", "-z"],
+        input=b"".join(path.encode() + b"\0" for path in paths),
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 1 and not result.stdout
 
 
 def test_manifest_includes_all_new_hook_inputs():
@@ -157,6 +191,16 @@ def test_sdist_checks_the_entire_reviewed_list(tmp_path, change, error):
         "soulacp-0.0.0/examples/evidence/local.py",
         "soulacp-0.0.0/examples/.netrc",
         "soulacp-0.0.0/tests/private.sqlite",
+        "soulacp-0.0.0/examples/.soulacp/state.json",
+        "soulacp-0.0.0/tests/.claude.json",
+        "soulacp-0.0.0/tests/id_rsa",
+        "soulacp-0.0.0/id_ed25519",
+        "soulacp-0.0.0/profile/auth.json.bak",
+        "soulacp-0.0.0/profile/credentials.json.bak",
+        "soulacp-0.0.0/profile/.credentials.json.backup.1",
+        "soulacp-0.0.0/examples/cache.db-wal",
+        "soulacp-0.0.0/examples/cache.sqlite-shm",
+        "soulacp-0.0.0/examples/cache.SQLITE3-journal",
         "soulacp-0.0.0/uv.lock",
     ],
 )
@@ -168,6 +212,16 @@ def test_sdist_check_rejects_unsafe_or_private_inputs(tmp_path, member_name):
         archive.addfile(entry, io.BytesIO())
     with pytest.raises(ValueError, match=r"unsafe|private or lockfile"):
         checker.validate_sdist(path)
+
+
+@pytest.mark.parametrize("name", [".soulacp/cache.json", "auth.json.bak", "cache.sqlite-wal", "id_ed25519"])
+def test_private_path_cannot_be_added_to_reviewed_list(tmp_path, name):
+    checker = load_tool("check_sdist")
+    manifest = tmp_path / checker.REVIEWED_LIST
+    manifest.parent.mkdir()
+    manifest.write_text(f"{checker.REVIEWED_LIST}\n{name}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="private or lockfile"):
+        checker.reviewed_inputs(tmp_path)
 
 
 def test_hook_launcher_does_not_fall_back_to_path(tmp_path, monkeypatch):

@@ -546,3 +546,179 @@ async def test_generic_provider_typed_handler_and_four_argument_request_remain_s
         assert current.requests[-1].context is None
 
     await world.run(script)
+
+
+@pytest.mark.parametrize("provider", [None, "claude", "codex-acp", "other-provider"])
+def test_codex_adapter_requires_its_own_provider(provider):
+    kwargs = {} if provider is None else {"provider": provider}
+    with pytest.raises(ValueError, match=r"^CodexACPClient requires provider='codex'$"):
+        CodexACPClient(ACPConfig(model="codex-acp/default", **kwargs))
+
+
+@pytest.mark.parametrize("model", ["default", "codex-acp/default", "codex/example"])
+def test_codex_provider_keeps_model_aliases(model):
+    assert CodexACPClient(ACPConfig(provider="codex", model=model)).config.model == model
+
+
+@pytest.mark.parametrize("name", ["", "界" * 90000], ids=["empty", "utf8-budget"])
+@pytest.mark.parametrize("use_policy", [False, True])
+async def test_unregistrable_codex_id_cannot_become_ordinary(name, use_policy):
+    world = MemoryWorld()
+    if not use_policy:
+        world.client.config.permission_handler = None
+
+    async def script(current):
+        await current.activity(name)
+        assert name not in current.client._permission_origin_seen
+        for marker in (None, True):
+            reply = await current.ask(name, approval_marker=marker)
+            assert reply["result"]["outcome"] == {"outcome": "cancelled"}
+        assert not current.requests
+        await current.activity("still-valid")
+        assert selected(await current.ask("still-valid"))
+
+    await world.run(script)
+
+
+async def test_provider_change_does_not_disable_codex_context_gate():
+    world = MemoryWorld()
+    world.client.config.permission_handler = None
+
+    async def script(current):
+        await current.activity("pending")
+        current.client.config.provider = "claude"
+        try:
+            for name in ("pending", "new"):
+                reply = await current.ask(name, approval_marker=None)
+                assert reply["result"]["outcome"] == {"outcome": "cancelled"}
+        finally:
+            current.client.config.provider = "codex"
+
+    await world.run(script)
+
+
+@pytest.mark.parametrize("event", ["completed", "failed", "duplicate", "changed_type", "other_id"])
+async def test_provider_roundtrip_pending_approval(event):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed(request):
+        entered.set()
+        await release.wait()
+        return request.allow_once("once")
+
+    world = MemoryWorld(handler=delayed)
+
+    async def script(current):
+        client = current.client
+        await current.activity("pending")
+        await current.activity("other")
+
+        async def during_approval():
+            await asyncio.wait_for(entered.wait(), 1)
+            request = current.requests[0]
+            try:
+                assert client.validate_permission_context(request)
+                client.config.provider = "claude"
+                assert not client.validate_permission_context(request)
+                if event == "duplicate":
+                    await current.activity("pending")
+                elif event == "changed_type":
+                    await current.activity("pending", update=True, arguments={"value": True})
+                elif event == "other_id":
+                    await current.activity("other", update=True, status="completed")
+                else:
+                    await current.activity("pending", update=True, status=event)
+            finally:
+                client.config.provider = "codex"
+                release.set()
+
+        reply = await current.ask("pending", late=during_approval)
+        if event == "other_id":
+            assert selected(reply)
+        else:
+            assert reply["result"]["outcome"] == {"outcome": "cancelled"}
+        assert len(current.requests) == 1
+
+    await world.run(script)
+
+
+async def test_provider_roundtrip_unclaimed_completion():
+    world = MemoryWorld()
+    world.client.config.permission_handler = None
+
+    async def script(current):
+        await current.activity("done")
+        await current.activity("live")
+        current.client.config.provider = "claude"
+        try:
+            await current.activity("done", update=True, status="completed")
+        finally:
+            current.client.config.provider = "codex"
+        assert (await current.ask("done"))["result"]["outcome"] == {"outcome": "cancelled"}
+        assert selected(await current.ask("live"))
+
+    await world.run(script)
+
+
+@pytest.mark.parametrize("mismatch_at_prompt", [False, True])
+async def test_provider_roundtrip_new_activity_cannot_gain_approval(mismatch_at_prompt):
+    world = MemoryWorld()
+    world.client.config.permission_handler = None
+    if mismatch_at_prompt:
+        world.client.config.provider = "claude"
+
+    async def script(current):
+        current.client.config.provider = "claude"
+        try:
+            await current.activity("marked")
+            await current.activity("unmarked")
+        finally:
+            current.client.config.provider = "codex"
+        for name, marker in (("unmarked", None), ("marked", True)):
+            reply = await current.ask(name, approval_marker=marker)
+            assert reply["result"]["outcome"] == {"outcome": "cancelled"}
+        await current.activity("fresh")
+        reply = await current.ask("fresh")
+        if mismatch_at_prompt:
+            assert reply["result"]["outcome"] == {"outcome": "cancelled"}
+        else:
+            assert selected(reply)
+        assert selected(await current.ask("ordinary", approval_marker=None))
+
+    await world.run(script)
+
+
+async def test_cancel_revokes_only_the_matching_live_claim_before_drain():
+    world = MemoryWorld()
+    gate = asyncio.Event()
+    both = asyncio.Event()
+    releases = []
+
+    async def handler(request):
+        assert world.client.validate_permission_context(request)
+        if len(world.requests) == 2:
+            both.set()
+        await gate.wait()
+        return request.allow_once("once")
+
+    async def script(current):
+        client = current.client
+        for name in ("one", "two"):
+            await current.activity(name)
+            releases.append(asyncio.create_task(current.ask(name)))
+        await asyncio.wait_for(both.wait(), 2)
+        first, second = current.requests
+        assert first.tool_call["toolCallId"] == "one"
+        await client._dispatch(
+            {"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": "synthetic-permission-1"}}
+        )
+        assert not client.validate_permission_context(first)
+        assert client.validate_permission_context(second)
+        gate.set()
+        denied, allowed = await asyncio.gather(*releases)
+        assert denied["error"]["code"] == -32800
+        assert selected(allowed)
+        assert not selected(await current.ask("one"))
+
+    world.handler = handler
+    await world.run(script)

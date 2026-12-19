@@ -5,16 +5,76 @@ All notable changes to soulacp are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Entries preserve their recorded source scope. Historical candidate/deployment
-statements describe the state when those notes were written, not the present
-publication status; use exact source/artifact release receipts for that status.
-
-The current source version is 0.2.7. See the
-[PyPI release history](https://pypi.org/project/soulacp/#history) for published versions.
+Historical entries describe each release at the time it was recorded.
+See the [PyPI release history](https://pypi.org/project/soulacp/#history) for
+published versions.
 
 ## [Unreleased]
 
 No changes yet.
+
+## [0.2.8] - 2026-12-18
+
+**Released**
+
+### Added
+
+- Set `enable_host_services=False` in `ACPConfig` to make `ACPClientBase`
+  clients omit file and terminal capabilities and reject their callbacks.
+  The keyword-only flag defaults to `True`. Read the fixed setting via
+  `host_services_enabled`.
+- Trusted local code can call `TerminalService.bind_evidence()` once per
+  terminal to collect an immutable result with raw output, exit status and
+  deadline information. Binding starts collection and takes ownership of
+  release. Cleanup can terminate the direct child at the deadline, even
+  when nobody waits for the result. The ACP terminal RPCs are unchanged.
+- Include the host-service policy and terminal evidence regression tests in
+  the reviewed source distribution.
+- Compare Git-tracked paths under `src/soulacp/` with the reviewed source
+  distribution list in CI. Review staged changes before pushing, as the check
+  runs only after upload.
+
+### Changed
+
+- **Codex migration.** Direct construction now raises `ValueError` before
+  connecting if the configuration defaults to Claude or names another
+  provider. Pass `provider="codex"` explicitly in `ACPConfig` and keep
+  your intended approval policy. Supported model aliases still work.
+  Create a new client when switching providers.
+  See the [migration example](README.md#upgrading-from-027).
+
+### Fixed
+
+- Handle cancellation before a queued request starts and while a permission
+  decision is being finalized. Attempt a single `-32800` reply on the original
+  live connection. Once a reply starts, notify the host internally on the
+  first cancellation and let the original send finish.
+- Signal a local result write on the standard async transport only while the
+  original pipe remains open and current. The signal precedes `drain()`
+  and cannot confirm delivery or grant permission.
+- Observe the direct child's exit separately from bounded output draining.
+  Invalidate pending observations on close, including when cleanup fails.
+  Preserve the original registration after a failed release for later cleanup.
+
+### Security
+
+- Raise the optional repository-hook minimum to `filelock>=4.3.0`.
+  CI runs hooks with the isolated interpreter used to audit the minimum
+  direct hook dependencies. Python 3.10 library users do not need this environment.
+- Extend Git ignore rules and source archive checks for authentication
+  backups, database sidecar files and private session diagnostics.
+- Reject unbound terminal evidence collection even under optimized Python
+  before waiting for or releasing the process.
+- Reject explicitly invalid Codex tool-call IDs without falling back to
+  ordinary approval. Keep the 64-ID limit per transport and require exact
+  MCP context and JSON argument matches.
+- Track Codex MCP activity even during a temporary provider mismatch.
+  Restoring the provider cannot revive a pending approval invalidated by
+  completion, failure, a duplicate call ID or conflicting arguments.
+  Calls first identified as MCP during the mismatch still require verified
+  context even if the approval marker is missing.
+- Hide captured output in default terminal record and result representations.
+  Explicit reads and serialization can still expose sensitive bytes.
 
 ## [0.2.7] - 2026-12-02
 

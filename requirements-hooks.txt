@@ -1,4 +1,4 @@
 # Repository-hook floors. Install in a separate Python >=3.11 environment.
 # The security-fixed filelock does not support Python 3.10.
 pre-commit>=4.6.0
-filelock>=4.2.1
+filelock>=4.3.0

@@ -38,19 +38,20 @@ when request outcome is unknown.
 
 ## Change Process
 
-1. Open an issue describing the problem, evidence, affected adapters, and
+1. Report suspected vulnerabilities privately through [SECURITY.md](SECURITY.md).
+   For other changes, open a [GitHub issue](https://github.com/AIXP-Labs/SoulACP/issues)
+   describing the problem, redacted evidence, affected adapters and
    proposed compatibility impact.
 2. Maintainers classify the change as security, bug fix, feature, adapter
    addition, documentation, or breaking API work.
-3. Implementation includes focused unit tests and integration coverage where a
-   real authenticated CLI is reasonably available.
-4. Required checks follow the repository workflow: strict-warning unit tests
+3. Implementation includes focused unit tests. Run provider integration tests
+   only with explicit authorization and an available, authenticated CLI.
+4. The repository workflow requires strict-warning unit tests
    with statement/branch coverage, repository hooks in their supported tool
    environment, Ruff lint/format including `tools/`, Pyright and public type
-   completeness, Bandit, guarded distribution build, archive-input checks and
-   dependency audits. `make check` is only the lint/type/Bandit subset.
-   Provider integration tests are opt-in because they require external
-   binaries, credentials and explicit authorization.
+   completeness, Bandit, a guarded distribution build, checks on tracked package
+   paths and archive inputs, and dependency audits. `make check` covers lint,
+   types and Bandit.
 5. User-visible behavior is documented in both README languages and the
    changelog before release.
 
@@ -94,8 +95,21 @@ SoulACP follows Semantic Versioning:
 Pre-1.0 releases may refine APIs more quickly, but breaking changes still
 require explicit changelog and migration guidance.
 
-The current source target is **0.2.7**. A patch must preserve the documented
-public API and safety policy. Source metadata, installed metadata, import
+A patch must preserve the documented public API and safety policy.
+
+The current source target is **0.2.8**. For this pre-1.0 release only, the
+project groups the security fixes with the new host-service switch and local
+terminal evidence API in a patch release. This is an exception to the usual
+minor-version rule for new features. The switch defaults to enabled, and
+terminal evidence collection requires an explicit call. The ACP terminal
+RPCs are unchanged.
+
+Direct Codex client construction now rejects a mismatched provider before
+connection. Pass `provider="codex"` explicitly and create a new client to
+change providers. See the [migration notes for 0.2.8](CHANGELOG.md#028---2026-12-18).
+Security checks still apply to every mediated permission request.
+
+Source metadata, installed metadata, import
 location, distribution contents, and downstream lock files are separate
 identities to verify. Historical changelog entries retain their own versions;
 version footers and existing dates are not publication receipts. Follow the
@@ -150,10 +164,12 @@ hardening. It retains the Python 3.10 floor, standard-library runtime core,
 public error types and permission policy. That release recorded frozen and floating dependency checks separately.
 Preserve the earlier 0.2.5 candidate's historical records.
 
-### 0.2.7 Dependency Policy
+### 0.2.8 Dependency Policy
 
 Use dependency floors and audit the third-party packages installed in fresh
-validation environments. Record the resolved versions with the test evidence.
+validation environments. The CI quality job runs repository hooks with the
+same isolated interpreter used to audit their minimum direct dependencies.
+Record the resolved versions with the test evidence.
 Hosted CI and publication have their own receipts.
 
 ## Axiom 0
@@ -164,4 +180,4 @@ testable safety and compatibility contracts described above.
 
 ---
 
-Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.7. www.soulacp.dev
+Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.8. www.soulacp.dev

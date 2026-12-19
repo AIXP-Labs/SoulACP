@@ -6,6 +6,7 @@ import logging
 
 from soulacp.adapters.base_client import ACPClientBase
 from soulacp.binary import find_codex_binary
+from soulacp.config import ACPConfig
 from soulacp.meta import CLIENT_NAME, __version__
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -74,6 +75,11 @@ class CodexACPClient(ACPClientBase):
     """
 
     _WINDOWS_DIRECT_EOF_TIMEOUT = 8.0
+
+    def __init__(self, config: ACPConfig) -> None:
+        if config.provider != "codex":
+            raise ValueError("CodexACPClient requires provider='codex'")
+        super().__init__(config)
 
     def _get_acp_command(self) -> list[str]:
         binary = find_codex_binary()

@@ -969,3 +969,385 @@ async def test_terminal_internal_terminate_propagates_cancellation(tmp_path):
 
     assert terminal.task.cancelled()
     assert terminal.exit_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_terminal_wait_separates_exit_and_inherited_pipe(monkeypatch, tmp_path):
+    from soulacp.services import terminal_service as mod
+
+    monkeypatch.setattr(mod, "CAPTURE_JOIN_TIMEOUT", 0.01)
+    service = mod.TerminalService(str(tmp_path))
+    child = ControlledProcess()
+    child.stdout = InheritedPipeOutput()
+    terminal = mod._Terminal(child, 64)
+    service._terminals["t"] = terminal
+    terminal.task = asyncio.create_task(service._capture_output(terminal))
+    waiting = asyncio.create_task(service.wait_for_exit("t"))
+    await asyncio.wait_for(child.wait_started.wait(), 2)
+    assert not waiting.done()
+    child.returncode = 7  # wait() is still blocked by the inherited pipe.
+    assert await asyncio.wait_for(waiting, 1) == {"exitCode": 7, "signal": None}
+    assert terminal.exit_event.is_set() and not terminal.task.done()
+    assert not terminal.capture_eof and not child.exited.is_set()
+    child.stdout.close_pipe.set()
+    child.exited.set()
+    await service.release("t")
+    assert terminal.capture_eof and child.terminate_calls == child.kill_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_terminal_cancel_wait_keeps_child_and_propagates_errors(tmp_path):
+    from soulacp.services.terminal_service import TerminalService, _Terminal
+
+    service = TerminalService(str(tmp_path))
+    child = ControlledProcess()
+    terminal = _Terminal(child, 64)
+    service._terminals["t"] = terminal
+    waiting = asyncio.create_task(service.wait_for_exit("t"))
+    await asyncio.wait_for(child.wait_started.wait(), 2)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert service._terminals["t"] is terminal and not terminal.exit_event.is_set()
+    assert child.terminate_calls == child.kill_calls == 0
+    child.returncode = 0
+    await service.release("t")
+    denied = UnkillableProcess()
+    service._terminals["d"] = _Terminal(denied, 64)
+    with pytest.raises(PermissionError):
+        await service.wait_for_exit("d")
+    assert not service._terminals["d"].exit_event.is_set()
+    denied.can_exit = True
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_terminal_evidence_requires_binding_before_wait_or_release(tmp_path):
+    from soulacp.services.terminal_service import TerminalEvidenceUnavailable, TerminalService, _Terminal
+
+    service = TerminalService(str(tmp_path))
+    child = ControlledProcess()
+    terminal = _Terminal(child, 64)
+    service._terminals["t"] = terminal
+    try:
+        with pytest.raises(TerminalEvidenceUnavailable, match="not bound"):
+            await service._collect_evidence("t", terminal, child, asyncio.get_running_loop().time())
+        assert service._terminals["t"] is terminal
+        assert not child.wait_started.is_set()
+        assert child.terminate_calls == child.kill_calls == 0
+    finally:
+        child.returncode = 0
+        child.exited.set()
+        await service.close()
+
+
+class DeniedCleanupProcess(ControlledProcess):
+    """The original waiter is blocked; later cleanup attempts fail immediately."""
+
+    def terminate(self):
+        self.terminate_calls += 1
+        raise PermissionError("synthetic denial")
+
+    def kill(self):
+        self.kill_calls += 1
+        raise PermissionError("synthetic denial")
+
+    async def wait(self):
+        if self.terminate_calls:
+            raise PermissionError("synthetic denial")
+        return await super().wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["close", "release", "kill"])
+async def test_terminal_invalidation_retains_failed_cleanup(tmp_path, action):
+    from soulacp.services.terminal_service import TerminalEvidenceUnavailable, TerminalService, _Terminal
+
+    service = TerminalService(str(tmp_path))
+    child = DeniedCleanupProcess()
+    terminal = _Terminal(child, 64)
+    service._terminals["t"] = terminal
+    owner = service.bind_evidence("t", deadline=asyncio.get_running_loop().time() + 3600)
+    await asyncio.wait_for(child.wait_started.wait(), 2)
+    calls = [service.close(), service.close()] if action == "close" else [getattr(service, action)("t")]
+    results = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 1)
+    assert all(type(err) is RuntimeError for err in results)
+    for _ in range(2):
+        with pytest.raises(TerminalEvidenceUnavailable, match="ownership"):
+            await asyncio.wait_for(owner.collect(), 1)
+    assert child.terminate_calls == child.kill_calls == 1
+    assert service._terminals["t"] is terminal and terminal.process is child
+    await asyncio.sleep(0)  # Let the completed task run its discard callback.
+    assert not service._evidence_tasks and not terminal.exit_event.is_set()
+    child.returncode = 0
+    child.exited.set()
+    assert service._terminals["t"] is terminal
+    await service.close()
+    assert not service._terminals
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [False, True])
+async def test_terminal_evidence_deadline_single_cleanup(tmp_path, failure):
+    from soulacp.services.terminal_service import TerminalService, _Terminal
+
+    service = TerminalService(str(tmp_path))
+    child = DeniedCleanupProcess() if failure else SpawnRaceProcess()
+    closed = []
+    child._transport = SimpleNamespace(close=lambda: closed.append(True))
+    terminal = _Terminal(child, 64)
+    service._terminals["t"] = terminal
+    if not failure:
+        terminal.task = asyncio.create_task(service._capture_output(terminal))
+    deadline = asyncio.get_running_loop().time() - 1
+    owner = service.bind_evidence("t", deadline=deadline)
+    if failure:
+        with pytest.raises(RuntimeError, match="did not exit"):
+            await owner.collect()
+        assert child.terminate_calls == child.kill_calls == 1
+        assert not closed and service._terminals["t"] is terminal and terminal.process is child
+        child.returncode = 0
+        child.exited.set()
+        await service.close()
+    else:
+        evidence = await owner.collect()
+        assert evidence.timed_out and evidence.observed_at >= deadline
+        assert evidence.exit_code == 0 and terminal.capture_eof and child.terminate_calls == 1
+    assert closed == [True] and not service._terminals
+
+
+@pytest.mark.asyncio
+async def test_terminal_close_joins_inflight_evidence_cleanup(tmp_path):
+    from soulacp.services.terminal_service import TerminalEvidenceUnavailable, TerminalService, _Terminal
+
+    class SlowDenied(DeniedCleanupProcess):
+        async def wait(self):
+            if self.terminate_calls:
+                self.wait_started.set()
+                await self.exited.wait()
+                raise PermissionError("synthetic denial")
+            return await super().wait()
+
+    service = TerminalService(str(tmp_path))
+    child = SlowDenied()
+    terminal = _Terminal(child, 64)
+    service._terminals["t"] = terminal
+    owner = service.bind_evidence("t", deadline=asyncio.get_running_loop().time() - 1)
+    await asyncio.wait_for(child.wait_started.wait(), 2)
+    closing = asyncio.create_task(service.close())
+    await asyncio.sleep(0)
+    assert service._closed
+    assert not closing.done()
+    child.exited.set()
+    with pytest.raises(RuntimeError, match="failed to terminate 1 terminal process"):
+        await asyncio.wait_for(closing, 1)
+    assert child.terminate_calls == child.kill_calls == 1
+    with pytest.raises(TerminalEvidenceUnavailable, match="ownership"):
+        await owner.collect()
+    assert service._terminals["t"] is terminal and terminal.process is child
+    child.returncode = 1
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_terminal_cancel_observer_preserves_evidence_wait(tmp_path):
+    from soulacp.services.terminal_service import TerminalService, _Terminal
+
+    service = TerminalService(str(tmp_path))
+    child = ControlledProcess()
+    child.stdout = InheritedPipeOutput()
+    terminal = _Terminal(child, 64)
+    service._terminals["t"] = terminal
+    terminal.task = asyncio.create_task(service._capture_output(terminal))
+    owner = service.bind_evidence("t", deadline=asyncio.get_running_loop().time() + 20)
+    observer = asyncio.create_task(owner.collect())
+    await asyncio.wait_for(child.wait_started.wait(), 2)
+    observer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await observer
+    assert service._terminals["t"] is terminal and not owner._task.done()
+    child.returncode = 3
+    child.stdout.close_pipe.set()
+    child.exited.set()
+    receipt = await owner.collect()
+    assert receipt.exit_code == 3 and not receipt.timed_out
+    assert await owner.collect() is receipt
+    assert not service._terminals and child.terminate_calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["process", "registration", "removed"])
+async def test_terminal_evidence_checks_exact_identity_under_release_lock(tmp_path, change):
+    from soulacp.services.terminal_service import TerminalEvidenceUnavailable, TerminalService, _Terminal
+
+    service = TerminalService(str(tmp_path))
+    child = ControlledProcess()
+    other = ControlledProcess()
+    terminal = _Terminal(child, 64)
+    service._terminals["t"] = terminal
+    async with terminal.terminate_lock:
+        owner = service.bind_evidence("t", deadline=asyncio.get_running_loop().time() - 1)
+
+        async def wait_for_release():
+            while terminal.release_task is None:
+                await asyncio.sleep(0)
+
+        await asyncio.wait_for(wait_for_release(), 1)
+        if change == "process":
+            terminal.process = other
+        elif change == "registration":
+            service._terminals["t"] = _Terminal(other, 64)
+        else:
+            service._terminals.pop("t")
+    with pytest.raises(TerminalEvidenceUnavailable, match="ownership"):
+        await owner.collect()
+    assert child.terminate_calls == other.terminate_calls == 0
+    if change != "removed":
+        assert service._terminals["t"].process is other
+    child.returncode = other.returncode = 0
+    await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("condition", ["late", "truncated", "no_eof", "missing", "inherited"])
+async def test_terminal_incomplete_or_late_exit_cannot_publish(monkeypatch, tmp_path, condition):
+    from soulacp.services import terminal_service as mod
+
+    monkeypatch.setattr(mod, "CAPTURE_JOIN_TIMEOUT", 0.01)
+    service = mod.TerminalService(str(tmp_path))
+    child = ControlledProcess()
+    terminal = mod._Terminal(child, 64)
+    service._terminals["t"] = terminal
+    deadline = asyncio.get_running_loop().time() + (-1 if condition == "late" else 3600)
+    if condition == "inherited":
+        child.stdout = InheritedPipeOutput()
+        terminal.task = asyncio.create_task(service._capture_output(terminal))
+    else:
+        child.returncode = 4
+        terminal.truncated = condition == "truncated"
+        terminal.capture_eof = condition != "no_eof"
+        if condition != "missing":
+            terminal.task = asyncio.create_task(asyncio.sleep(0))
+    owner = service.bind_evidence("t", deadline=deadline)
+    if condition == "inherited":
+        await asyncio.wait_for(child.wait_started.wait(), 2)
+        child.returncode = 4
+    with pytest.raises(mod.TerminalEvidenceUnavailable, match="exit order" if condition == "late" else "incomplete"):
+        await asyncio.wait_for(owner.collect(), 1)
+    assert child.terminate_calls == child.kill_calls == 0 and not service._terminals
+
+
+def test_terminal_evidence_keeps_output_out_of_default_display(caplog):
+    import logging
+    from dataclasses import FrozenInstanceError
+
+    from soulacp.services.terminal_service import TerminalEvidence
+
+    payload = b"synthetic-output-marker\x00\xff"
+    receipt = TerminalEvidence("t", payload, 0, False, 1.0, 2.0)
+    with caplog.at_level(logging.DEBUG):
+        logging.getLogger(__name__).debug("receipt=%s repr=%r", receipt, [receipt])
+    for text in (repr(receipt), str(receipt), repr({"result": receipt}), caplog.text):
+        assert "synthetic-output-marker" not in text
+        assert "exit_code=0" in text
+    assert receipt.output == payload
+    with pytest.raises(FrozenInstanceError):
+        receipt.output = b"changed"
+
+
+@pytest.mark.asyncio
+async def test_terminal_capture_buffer_is_private_in_repr():
+    from soulacp.services.terminal_service import _Terminal
+
+    terminal = _Terminal(ControlledProcess(), 64)
+    terminal.output.extend(b"synthetic-buffer-marker")
+    assert "synthetic-buffer-marker" not in repr(terminal)
+    assert terminal.output == b"synthetic-buffer-marker"
+
+
+@pytest.mark.asyncio
+async def test_terminal_close_joins_release_started_while_creation_locked(tmp_path):
+    from soulacp.services.terminal_service import TerminalEvidenceUnavailable, TerminalService, _Terminal
+
+    service = TerminalService(str(tmp_path))
+    child = DeniedCleanupProcess()
+    terminal = _Terminal(child, 64)
+    service._terminals["t"] = terminal
+    owner = service.bind_evidence("t", deadline=asyncio.get_running_loop().time() + 3600)
+    await asyncio.wait_for(child.wait_started.wait(), 1)
+    async with service._create_lock:
+        closing = asyncio.create_task(service.close())
+        with pytest.raises(TerminalEvidenceUnavailable, match="ownership"):
+            await asyncio.wait_for(owner.collect(), 1)
+        with pytest.raises(RuntimeError, match="did not exit"):
+            await service.release("t")
+    with pytest.raises(RuntimeError, match="failed to terminate 1 terminal process"):
+        await asyncio.wait_for(closing, 1)
+    assert child.terminate_calls == child.kill_calls == 1 and service._terminals["t"] is terminal
+    child.returncode = 5
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_terminal_cancel_racing_wait_failure_retrieves_exception(tmp_path):
+    from soulacp.services.terminal_service import TerminalService, _Terminal
+
+    service = TerminalService(str(tmp_path))
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    unhandled = []
+
+    class FailingWait(ControlledProcess):
+        async def wait(self):
+            loop.call_soon(waiting.cancel)
+            raise PermissionError("synthetic failure")
+
+    child = FailingWait()
+    service._terminals["t"] = _Terminal(child, 64)
+    loop.set_exception_handler(lambda _loop, context: unhandled.append(context["message"]))
+    try:
+        waiting = asyncio.create_task(service.wait_for_exit("t"))
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        waiting = None
+        await asyncio.sleep(0)
+        assert not unhandled
+    finally:
+        loop.set_exception_handler(previous)
+        child.returncode = 1
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_terminal_release_exit_before_output_eof(tmp_path):
+    from soulacp.services.terminal_service import TerminalService, _Terminal
+
+    service = TerminalService(str(tmp_path))
+    child = ControlledProcess()
+    terminal = _Terminal(child, 64)
+    service._terminals["t"] = terminal
+    released = asyncio.create_task(service.release("t"))
+    await asyncio.wait_for(child.wait_started.wait(), 1)
+    child.returncode = 8
+    try:
+        done, _ = await asyncio.wait({released}, timeout=1)
+        assert released in done and not child.exited.is_set()
+    finally:
+        child.exited.set()
+        await released
+    assert child.terminate_calls == 1 and child.kill_calls == 0 and not service._terminals
+
+
+@pytest.mark.asyncio
+async def test_terminal_unclaimed_kill_keeps_output(tmp_path):
+    from soulacp.services.terminal_service import TerminalService, _Terminal
+
+    service = TerminalService(str(tmp_path))
+    child = SpawnRaceProcess()
+    terminal = _Terminal(child, 64)
+    terminal.output.extend(b"ok")
+    service._terminals["t"] = terminal
+    await service.kill("t")
+    assert (await service.get_output("t"))["output"] == "ok"
+    await service.release("t")
+    assert child.terminate_calls == 1

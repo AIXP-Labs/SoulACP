@@ -6,7 +6,7 @@ Security fixes are applied to the latest released minor version and the
 current `main` branch. Users should reproduce reports against the newest
 available release before submitting them.
 
-The current checkout targets 0.2.7; a source version or changelog date is not a
+The current checkout targets 0.2.8; a source version or changelog date is not a
 publication receipt. Identify the actual installed distribution and source or
 artifact revision in a report. Reproductions should use synthetic inputs rather
 than real credentials or private session data.
@@ -67,57 +67,132 @@ group or a Windows descendant snapshot. Detached children, process races and
 access restrictions limit those observations. Use isolation with its own
 descendant tracking when whole-tree cleanup is required.
 
-When no explicit permission handler is configured, `ACP_AUTO_APPROVE=true`
-prefers typed `allow_once` then `allow_always` options. With `false`, it prefers
+### Permission decisions and host services
+
+`ACPConfig()` defaults to `auto_approve_permissions=True`. To read
+`ACP_AUTO_APPROVE` from the process environment, use `ACPConfig.from_env()`.
+Explicit keyword arguments take precedence. Neither constructor loads `.env`.
+
+Without a handler, automatic approval prefers typed `allow_once` then
+`allow_always` options. With `auto_approve_permissions=False`, it prefers
 `reject_once` then `reject_always`. If every option in a valid legacy request
 omits `kind`, automatic approval selects the first valid option ID. When no
 compatible option is available, including legacy ID-only requests with automatic
-approval off, selection returns `-32602`. With a handler, its request-bound
-decision takes precedence. A valid legacy ID-only request is cancelled before
-the handler runs. An invalid decision, handler failure or timeout also cancels
-the request. Configure the provider's sandbox separately.
+approval off, selection returns `-32602`.
 
-For recognized Codex MCP calls, SoulACP checks the verified call context
-before invoking the application handler or applying automatic selection.
-Missing or invalid context cancels the request. JSON arguments must match
-by exact type and value. If a new call would exceed the 64-ID limit on the
-current transport, unclassified IDs also require verified context. IDs
-already recorded as ordinary calls follow existing selection rules for
-requests without an MCP approval marker.
+An async `permission_handler` overrides the boolean setting. Return
+`request.allow_once(option_id)` or `request.reject_once(option_id)` for a
+matching option on the current request, or return `request.cancelled()`.
+Legacy ID-only requests are cancelled before the handler runs. Invalid
+decisions, handler errors and timeouts cancel the request without falling
+back to automatic approval. The wait is bounded by
+the smaller of `permission_handler_timeout` (default 30 seconds) and
+`timeout_prompt`. A timeout cannot preempt code that blocks the event loop.
+
+For recognized Codex MCP calls, SoulACP requires verified context before
+invoking a handler or applying automatic selection. Evidence must come from
+the same client, transport, session, turn and exact tool-call ID. JSON
+argument types and values must match. An explicitly invalid, empty or
+over-budget `toolCallId` cannot be treated as an ordinary call. At most 64
+distinct valid IDs are recorded per transport, including non-MCP starts.
+Exceeding this limit blocks correlation until a new transport. Unclassified
+IDs then require verified context. Recorded ordinary calls retain their
+normal handling without an MCP approval marker.
+
+Before approving a Codex MCP call in a handler, check
+`client.validate_permission_context(request)` on the owning client and
+independently verify the registered server, tool, arguments and one-time
+authorization. The provider supplies the activity data. A valid context
+alone cannot establish that the operation is safe or authorized.
+
+When constructing `CodexACPClient` directly, set `provider="codex"` in
+`ACPConfig`. The default is Claude. Mismatches raise `ValueError` before
+connection. Changing the provider later cannot bypass context checks.
+Restoring the provider cannot revive invalidated approvals or supply missing
+context for a turn whose prompt was sent during a mismatch.
+
+On receipt of a matching `$/cancel_request`, SoulACP releases the associated
+permission context. It attempts a single `-32800` reply before a response
+starts, provided the original connection is still writable. Once the reply
+starts, the original send continues. Cancellation cannot undo an external
+side effect. The standard async transport's local result notification
+precedes `drain()`. Never use it as a receipt from the peer or as permission
+to execute an operation.
 
 ACP permission-option selection is not an end user's business authorization.
-Permission requests outside an active prompt turn, including requests queued
+Valid permission requests outside an active prompt turn, including requests queued
 under a completed or cancelled turn, return cancelled outcomes. Duplicate option
 identifiers are rejected before selection. Replies already started cannot be
 withdrawn; ACP v1 cannot always identify a previously unseen old permission
 request first arriving during a new turn. These checks cover mediated requests,
-not every native CLI operation. File reads fail rather than returning a truncated
-requested range; existing character, byte, line and containment limits remain.
-Applications must implement their own human decision gates; SoulACP does not
-infer consent from a prompt, a model response, or a successful permission RPC.
+not every native CLI operation. Applications must implement their own
+human decision gates. SoulACP does not infer consent from a prompt, a model
+response, or a successful permission RPC.
 
-Without an explicit handler, `auto_approve_permissions=False` controls
-selection for `session/request_permission`. The `fs/*` and `terminal/*` host
-services apply their own configured-root, schema and resource checks. The built-in services do not
-provide a per-path human approval list for sensitive configuration files.
-Applications needing that policy must enforce it through their host/provider
-integration and OS isolation; do not treat this flag as filesystem read-only mode.
+The permission policy applies to `session/request_permission`. File and
+terminal callbacks can arrive independently. To disable these
+callbacks on `ACPClientBase` clients, pass `enable_host_services=False` to
+`ACPConfig`. This keyword-only flag defaults to `True`.
+`ACPConfig.from_env()` accepts the keyword and ignores `ACP_ENABLE_HOST_SERVICES`.
+The client captures the setting at construction. Check
+`client.host_services_enabled` to inspect it. A disabled client omits these
+capabilities and rejects `fs/*` and `terminal/*` callbacks and their
+supported aliases with `-32601`. The switch leaves MCP approval policy and
+the native process's OS permissions unchanged.
 
-Native authentication is another side-effect boundary: permission-option rejection
-does not prevent CLI login from changing settings or cached credentials. The Gemini
+Enabled services check roots, schemas and resource limits. Applications
+must provide any per-path human decision policy and OS isolation needed
+to protect sensitive files. Turning off automatic approval alone does
+not make the filesystem read-only.
+
+### Local terminal evidence
+
+Only trusted local code should call `TerminalService.bind_evidence()` for a
+terminal it created on the same event loop. Bind once, passing a finite
+float deadline on the running loop's clock, such as `deadline=loop.time() + 5.0`.
+Binding immediately starts a collector that owns release, even if no one
+awaits `collect()`. At the deadline, cleanup may call `terminate()` and then
+`kill()` on the original direct child if it is still running. Cleanup may
+outlast the deadline.
+Successful release invalidates the ID. Do not bind a command that must
+continue running after the deadline.
+
+Keep the returned owner private. An observation requires the original
+process and registration, complete untruncated output through EOF and
+successful release. Check `timed_out` independently of the exit code.
+Cancelling a wait leaves collection running. Calling `kill()`, `release()`
+or `close()` on the service invalidates a pending observation. Failed
+cleanup retains the registration for explicit cleanup. No new terminal
+RPC exposes this capability.
+
+The evidence result contains combined stdout and stderr as raw bytes. The
+default display of terminal records and evidence hides `output`. Reading
+that field, serializing a result or logging a `terminal/output` response can
+still expose credentials or user data. Keep raw output out of shared logs
+and issue reports.
+
+### Authentication
+
+CLI login can change settings or cached credentials even if the application
+rejects permission requests and disables host services. The Gemini
 adapter requests the first advertised method when no explicit selection is set; Gemini CLI 0.51.0 can call
 `clearCachedCredentialFile` before a changed-method refresh succeeds. Review the
 [documented warning](README.md#gemini) before connecting; do not diagnose a failed
 authentication code as proof of expired credentials or harmless initialization.
 
-The constructor-only `auth_method_id` option pins one uniquely advertised method
-to its original provider. Explicit authentication failures stop automatic retry
+An explicit `auth_method_id` pins one uniquely advertised method to its
+original provider. SoulACP does not read this option from an environment
+variable. Explicit authentication failures stop automatic retry
 and fallback, but successful selection does not promise side-effect-free login.
 No credentials are inferred or stored by this option. Private error causes and
 provider metadata may still be sensitive even when their default display is safe.
 
-Since 0.2.3, text requests use strict UTF-8 and preserve LF/CRLF/CR and BOM within
-the unchanged budgets. A rejected invalid encoding or expanded raw-newline range
+### File operations and session caches
+
+File reads fail if a character or byte limit would truncate the requested
+range. Explicit line limits above 10,000 are rejected. Since 0.2.3, text
+requests use strict UTF-8 and preserve LF/CRLF/CR and BOM within the unchanged
+budgets. A rejected invalid encoding or expanded raw-newline range
 is not permission to retry through an unmediated tool. Ordinary-file descriptors
 are checked before truncation, but filesystem races are not fully eliminated.
 Validation rejection leaves an existing target unchanged; I/O failure after a
@@ -135,18 +210,21 @@ Legacy session-key migration is limited to identities whose historical key has
 one unambiguous owner. Numeric, hash-shaped, or delimiter-ambiguous legacy
 mappings fail closed and must be re-established.
 
+### Process environment and diagnostics
+
 `extra_args` is visible in the child process command line and must never contain
 credentials. `extra_env` is trusted launch configuration. Provider and ACP
 terminal subprocesses inherit the parent environment by default for CLI
 authentication and compatibility. `inherit_parent_env=False` (or
 `ACP_INHERIT_PARENT_ENV=false`) retains only a bounded runtime/path/locale
-allowlist; required credentials must then be supplied through `extra_env` or a
-provider credential store. This is environment minimization, not an OS security
-boundary; use OS isolation when the child is outside the host's trust domain.
+allowlist. Supply any required provider credentials through `extra_env` or a
+provider credential store. Terminal callbacks use their own `env` entries
+and do not receive the provider's `extra_env` overrides automatically.
+Use OS isolation when the child is outside the host's trust domain.
 `ACPConfig` representations omit working-directory paths, additional roots,
-MCP definitions, extra arguments, and environment overrides to reduce
-accidental logging. This is redaction only; the fields remain accessible to
-application code.
+MCP definitions, extra arguments, environment overrides, `auth_method_id`
+and `permission_handler` to reduce accidental logging. Application code
+can still access these fields.
 OpenClaw Gateway overrides require an absolute `ws://` or `wss://` URL without
 embedded credentials. Plain token/password launch overrides are rejected; use
 configured Gateway auth or protected credential files.
@@ -197,11 +275,25 @@ cookies, and authorization headers before sharing. Never place secrets in
 command-line examples. An exact model or provider metadata field is not an
 independent attestation of the model that served a request.
 
-Repository ignore rules exclude local provider credentials, session histories,
-private diagnostic captures, and credential bundles, including nested profiles.
-They are a guard against accidental staging, not a secret scanner: Git continues
-tracking files that were already added, and copied or renamed secrets can evade
-these filename rules. Review staged content before sharing or building a release.
+`ACP_OTEL_PROPAGATE=1` limits OpenTelemetry injection at provider startup to
+an active W3C `traceparent` and `tracestate`. This filter skips baggage and
+custom propagation fields. It does not remove variables already present in
+the inherited environment or supplied through `extra_env`.
+
+Legacy Cursor prompts are sent over stdin, but Cursor resume session IDs and an
+explicit OpenClaw shared-session key remain command-line metadata because those
+CLI interfaces expose no private transport for the values. Prefer native ACP
+and isolated OpenClaw routing when process-list privacy matters.
+
+### Repository and release privacy
+
+Repository ignore rules cover known provider credentials, session histories,
+private diagnostic captures and credential bundles, including nested profiles.
+The ignore rules and source archive checks also cover authentication backups
+such as `auth.json.bak`, database sidecar files such as `*.db-wal` and
+`*.sqlite-shm`, and private history such as `.codex/archived_sessions/` and
+`.claude/file-history/`. Git continues tracking files that were already
+added, and copied or renamed secrets can evade filename rules.
 Public `.env.example`, `.env.sample`, `.env.template`, and explicitly allowed
 synthetic authentication/session fixtures remain visible; use placeholders only.
 Shared provider configuration such as `.claude/settings.json` and
@@ -209,14 +301,10 @@ Shared provider configuration such as `.claude/settings.json` and
 or private account paths. Keep real profiles and raw diagnostics outside the
 repository, and inspect CI artifacts independently of `.gitignore`.
 
-`ACP_OTEL_PROPAGATE=1` forwards only an active W3C `traceparent` and
-`tracestate` at subprocess startup. Baggage and custom propagation fields are
-not copied into the child environment.
-
-Legacy Cursor prompts are sent over stdin, but Cursor resume session IDs and an
-explicit OpenClaw shared-session key remain command-line metadata because those
-CLI interfaces expose no private transport for the values. Prefer native ACP
-and isolated OpenClaw routing when process-list privacy matters.
+Review staged content before the first push. CI compares the Git-tracked
+paths under `src/soulacp/` with the same subtree in `tools/sdist-inputs.txt`.
+It can flag missing or unexpected paths only after upload. It cannot prevent
+that upload or detect secrets in the contents of an approved file.
 
 ## Coordinated Disclosure
 
@@ -226,4 +314,4 @@ mitigation is available.
 
 ---
 
-Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.7. www.soulacp.dev
+Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.8. www.soulacp.dev

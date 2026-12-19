@@ -12,6 +12,8 @@
 
 - [Features](#features)
 - [Installation](#installation)
+  - [Upgrading from 0.2.7](#upgrading-from-027)
+  - [Verify the installation](#verify-the-installation)
 - [Quick Start](#quick-start)
 - [Supported Agents](#supported-agents)
 - [Usage](#usage)
@@ -39,7 +41,7 @@
 - **Safe retry**: Exponential backoff for retryable control-plane failures; prompts are never blindly replayed
 - **Structured session context**: Validated additional roots and stdio/HTTP/SSE MCP server definitions
 - **Host services**: Configured-root file access and bounded ACP terminal process management
-- **Current ACP lifecycle**: Capability-gated authentication, logout, session close, request cancellation, and config APIs
+- **ACP lifecycle** — Authentication, logout, session close and configuration follow advertised capabilities. Request cancellation is best effort.
 - **Pure stdlib core**: No required runtime dependencies; the OpenTelemetry API is optional
 
 SoulBot provides the application framework, SoulRun executes AIAP programs and
@@ -48,8 +50,10 @@ orchestration, tool authorization and business policy.
 
 ## Installation
 
-SoulACP requires Python 3.10 or later and at least one supported agent CLI or
-ACP bridge installed and, when required, authenticated.
+SoulACP requires Python 3.10 or later. To run the examples that send prompts,
+separately install and, where required, authenticate the corresponding
+[agent CLI or ACP bridge](#supported-agents). The Python package does not
+install these executables.
 
 The current source CI matrix targets standard, GIL-enabled CPython `3.10` through
 `3.15` on Windows and Ubuntu, with a Windows `3.16-dev` preview job.
@@ -62,12 +66,48 @@ separately from Python compatibility.
 ### Package-index release
 
 ```bash
-pip install soulacp
+python -m pip install soulacp
 ```
 
-SoulACP `0.2.7` is the latest release, published on GitHub and PyPI together.
-Use `python -m pip install soulacp` to select a Python interpreter explicitly.
-To upgrade an existing installation, run `python -m pip install --upgrade soulacp`.
+This guide covers SoulACP `0.2.8`. On a fresh install, pip selects the latest
+compatible release from the configured package index. See the
+[PyPI release history](https://pypi.org/project/soulacp/#history) for published versions.
+
+To upgrade to the latest compatible release, run `python -m pip install --upgrade soulacp`.
+If your index offers 0.2.8 or later, `python -m pip install "soulacp>=0.2.8"`
+sets a minimum version and may install a newer compatible release.
+[Verify the installation](#verify-the-installation) in the environment that runs your application.
+
+### Upgrading from 0.2.7
+
+SoulACP 0.2.8 adds two optional APIs for controlling host services and
+collecting terminal evidence. Host services remain enabled by default.
+The ACP terminal methods and permission handler keep their existing interfaces.
+
+For direct Codex clients, set the provider explicitly. This example also
+disables automatic approval as a precaution. The default remains enabled.
+
+```python
+from soulacp import ACPConfig, CodexACPClient
+
+config = ACPConfig(
+    provider="codex",
+    model="codex-acp/default",
+    auto_approve_permissions=False,
+)
+client = CodexACPClient(config)
+```
+
+- **Provider changes.** Create a new client when switching providers.
+  Preserve the original tool-call ID and JSON argument types when
+  validating MCP requests.
+- **Host access.** To disable file and terminal callbacks, set
+  `enable_host_services=False` before creating the client. This does not
+  change the CLI's OS permissions or replace a business approval.
+- **Terminal lifetime.** Keep `wait_for_exit()` and `get_output()` if you
+  manage release yourself. Calling `bind_evidence()` transfers responsibility
+  for release to the collector. It may terminate the child at the deadline,
+  even if you never await the result. Check `timed_out` as well as `exit_code`.
 
 ### Current source
 
@@ -79,18 +119,21 @@ recorded for its published artifacts.
 git clone https://github.com/AIXP-Labs/SoulACP.git
 cd SoulACP
 python -m pip install -e .
-
-# Development and test tools
-python -m pip install -e ".[dev]"
 ```
+
+For development and test tools, use `python -m pip install -e ".[dev]"`
+as the installation command in the checkout.
 
 Repository hooks are installed separately with Python >=3.11; library and test
 support remains >=3.10. See [the hook environment](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING.md#repository-hook-environment) ([简体中文](https://github.com/AIXP-Labs/SoulACP/blob/main/CONTRIBUTING_CN.md#%E7%8B%AC%E7%AB%8B%E4%BB%93%E5%BA%93-hook-%E7%8E%AF%E5%A2%83)).
 
-Use the target virtual environment's Python interpreter for this isolated
-installation check.
+### Verify the installation
+
+For either installation method, run these checks with the target virtual
+environment's Python interpreter. They do not launch a provider CLI.
 
 ```bash
+python -m pip check
 python -I -c "import sys, importlib.metadata as m, soulacp; print(sys.executable); print(m.version('soulacp')); print(soulacp.__version__); print(soulacp.__file__)"
 ```
 
@@ -98,8 +141,9 @@ python -I -c "import sys, importlib.metadata as m, soulacp; print(sys.executable
 its Python interpreter and run the same check from outside the checkout without
 `-I`.
 
-For this checkout, confirm the selected interpreter and inspect `soulacp.__file__`
-locally. The distribution and imported package must both report `0.2.7`.
+To verify a 0.2.8 installation, check the selected interpreter and inspect
+`soulacp.__file__` locally. Both the distribution metadata and the imported
+package should report `0.2.8`.
 Redact personal paths before sharing diagnostics. Editable installs, wheels,
 and downstream lock files identify separate installation sources. A running
 worker must load the new code through its own lifecycle.
@@ -107,19 +151,25 @@ worker must load the new code through its own lifecycle.
 ### Optional telemetry
 
 ```bash
-# Published package
+# Package index
 python -m pip install "soulacp[otel]"
+```
 
-# Current source checkout
+```bash
+# Alternative for an editable source checkout
 python -m pip install -e ".[otel]"
 ```
 
 ## Quick Start
 
-These examples launch a real, authenticated CLI and can incur usage or tool
-side effects under the current OS account. Run only in a trusted test workspace
-with synthetic input; printed replies are original content, not redacted
-diagnostics. Review the [permission boundaries](#configuration) before running.
+Both examples use the [Claude ACP bridge](#supported-agents) and can incur
+usage charges or run tools as the current OS account. Use a trusted test
+workspace and synthetic input. Keep the printed replies private.
+
+Both examples set `auto_approve_permissions=False`. File and terminal
+callbacks remain enabled unless you also pass `enable_host_services=False`
+to `ACPConfig`. Neither setting restricts the CLI's own OS access.
+Review the [permission settings](#configuration) before running.
 
 ### ManagedSession (recommended)
 
@@ -144,7 +194,7 @@ asyncio.run(main())
 ManagedSession automatically handles:
 
 - **Session reuse**: Reuse the user's logical session while its mapping remains valid and the provider supports restoration
-- **Explicit reset**: `reset_session(user_id)` clears a reviewed stale/overflowed session without implicit prompt replay
+- **Explicit reset** — `await session.reset_session(user_id)` clears only that user's primary-provider mapping. It leaves provider history and fallback mappings intact and does not replay a prompt.
 - **Retry**: Exponential backoff on safe, pre-prompt transient failures
 - **Fallback**: When enabled, switch providers only for eligible failures before handing the prompt to the provider client
 
@@ -232,7 +282,7 @@ npm install -g "@agentclientprotocol/claude-agent-acp@>=0.114.0" "@agentclientpr
 ```
 
 Keep the quotes so the shell does not treat `>` as a redirect. These ranges
-match SoulACP 0.2.7's installation hints; they are not exact version pins or
+match SoulACP 0.2.8's installation hints; they are not exact version pins or
 qualification of every later bridge/model combination. A bridge can bundle its
 own CLI/runtime, so upgrading a global `claude` or `codex` alone does not prove
 which runtime the bridge will use. Check the bridge's installed package metadata
@@ -254,6 +304,13 @@ alone does not grant individual-tier access.
 
 ## Usage
 
+The chat examples in this section omit `config`, so `ManagedSession` reads
+the process environment. Automatic approval defaults to **on**. To disable it, set
+`ACP_AUTO_APPROVE=false` before creating the session or pass the explicit
+configuration from [Quick Start](#quick-start). Review the
+[authentication and service terms](#authentication-and-service-terms)
+before using real accounts.
+
 ### Claude Code
 
 ```python
@@ -270,8 +327,9 @@ asyncio.run(main())
 
 ### Gemini
 
-**Authentication warning:** When `auth_method_id=None` (the default), the adapter
-requests `authMethods[0]` during connection. For an opt-in exact choice, see
+**Authentication warning.** With the default `auth_method_id=None`, the adapter
+requests `authMethods[0]` during connection if Gemini advertises any methods.
+For an opt-in exact choice, see
 [Explicit Authentication Selection](#explicit-authentication-selection).
 In Gemini CLI `0.51.0`, switching from its saved authentication method calls
 `clearCachedCredentialFile` before refresh succeeds. Review the
@@ -293,6 +351,11 @@ asyncio.run(main())
 ```
 
 ### Codex (OpenAI)
+
+**Upgrading from 0.2.7.** If you construct `CodexACPClient` directly, pass
+`provider="codex"` to `ACPConfig`. Omitting it selects Claude by default.
+A mismatched provider now raises `ValueError` before the client connects.
+The model name does not select the provider. Supported model aliases still work.
 
 Codex ACP supports an eligible ChatGPT subscription or API-key authentication.
 For local ChatGPT authentication, run `codex login` once; the bridge delegates
@@ -413,9 +476,10 @@ of relying on legacy aliases.
 
 ### Multiple Providers
 
-This example makes two sequential provider calls. SoulACP does not itself
-dispatch nested agents, implement a business workflow, or supply human approval
-for that workflow; those responsibilities remain with the calling application.
+This example sends Claude's entire reply to Gemini for review. Use only
+data you can share with both providers and read the
+[Gemini authentication warning](#gemini) first. The calling application
+controls the sequence of calls and authorizes the workflow.
 
 ```python
 import asyncio
@@ -444,8 +508,11 @@ reviewed trust domains for mutually untrusted users.
 Native CLI authentication can update settings or caches before a model prompt.
 Neither `auto_approve_permissions=False` nor logical session separation prevents
 those writes. A connection can trigger `authenticate()`; review the Gemini warning
-before running either its standalone or multiple-provider example. Examples
-without an explicit permission policy use the configured environment and defaults.
+before running either its standalone or multiple-provider example.
+
+If you enable provider fallback, the alternate provider can receive the prompt
+and the same `extra_env`, `extra_args`, `mcp_servers` and `additional_directories`.
+Review credentials, tool access and data sharing for both providers first.
 
 Personal local use, each user's own login, and centrally hosted or pooled usage
 have different identity and service-term requirements. A key or subscription
@@ -459,7 +526,10 @@ supplied and inherited credentials remain sensitive application data.
 
 ### ManagedSession + ProviderSessionStore
 
-ManagedSession uses ProviderSessionStore internally to map `(user_id, provider)` to CLI session IDs:
+ManagedSession uses ProviderSessionStore to map `(user_id, provider)` to a CLI
+session ID. Omitting `user_id` skips lookup and storage. A failed lookup can
+start a new session, and a failed save can leave a successful reply without a
+reusable mapping.
 
 ```python
 import asyncio
@@ -467,10 +537,10 @@ from soulacp import ManagedSession
 
 async def main():
     async with ManagedSession(provider="claude", model="claude-acp/sonnet") as session:
-        # First request — creates a CLI session and stores the mapping
+        # First request — creates a CLI session and tries to save its ID
         await session.query("Remember 42.", user_id="alice")
 
-        # Second request — reuses Alice's CLI session
+        # Second request — tries to reuse Alice's CLI session
         await session.query("What number?", user_id="alice")
 
         # A different user receives a different logical session
@@ -501,12 +571,12 @@ asyncio.run(main())  # Closing the session flushes pending file-cache writes
 
 | Event | Behavior |
 |-------|----------|
-| Successful request without a usable stored mapping | New CLI session created, mapping stored after pool release (TTL 7 days) |
+| Successful request without a usable stored mapping | Create a new CLI session. With a `user_id` and a session ID, try to save the mapping after lease release (default TTL 7 days). |
 | Subsequent requests | Reuse the logical session when its mapping is valid and restoration succeeds |
 | Concurrent requests for one user/session | Serialized within one `ManagedSession` instance; different sessions can still run concurrently |
-| Context overflow | Raise to caller; call `reset_session(user_id)` only after deciding whether to submit a new turn |
+| Context overflow | Review the error before deciding whether to call `await session.reset_session(user_id)` and start a new turn. |
 | Confirmed stale stored session | Clear that provider mapping once, then explicitly create a fresh session |
-| Pre-prompt connection/timeout error | Preserve the mapping and retry the same session within the configured attempt budget |
+| Pre-prompt connection/timeout error | Preserve the mapping and retry eligible failures within the configured attempt budget. Pool capacity timeouts and closed pools skip retry and fallback. |
 | Prompt transport/RPC failure | Raise without retry or fallback because side effects may already exist |
 | Fallback | When enabled, switch providers only for eligible failures before handing off the prompt. Reuse the fallback provider's own stored session when available. |
 
@@ -548,12 +618,15 @@ with appropriate OS permissions and do not share it.
 
 ### Low-level Session Control
 
+This example uses `ACPConfig()` with explicit arguments, so it disables
+automatic approval directly instead of reading `ACP_AUTO_APPROVE`.
+
 ```python
 import asyncio
 from soulacp import ACPConnectionPool, ACPConfig, resolve_client_class
 
 async def main():
-    config = ACPConfig(provider="claude", model="claude-acp/sonnet")
+    config = ACPConfig(provider="claude", model="claude-acp/sonnet", auto_approve_permissions=False)
     client_class = resolve_client_class("claude")
 
     async with ACPConnectionPool(config, client_class) as pool:
@@ -705,7 +778,7 @@ variable selects this option, and no credential files are read to infer it.
 | `ACP_MAX_RETRIES` | 3 | Total pre-prompt attempt budget; `0` still performs one attempt |
 | `ACP_RETRY_BASE_DELAY` | 1 | Retry backoff base (seconds) |
 | `ACP_MAX_TURNS` | unset | Optional Claude-only maxTurns override |
-| `ACP_OTEL_PROPAGATE` | 0 | Inject active W3C `traceparent`/`tracestate` at subprocess startup when set to `1`; baggage is excluded |
+| `ACP_OTEL_PROPAGATE` | 0 | Set to `1` to inject only active W3C `traceparent`/`tracestate` at startup. Existing environment variables such as `BAGGAGE` can still be inherited. |
 | `ACP_LOG_SENSITIVE_DATA` | 0 | Set exactly to `1` to opt into raw provider diagnostics in debug/error logs |
 
 > **Security:** Without an explicit handler, `ACP_AUTO_APPROVE=true` prefers
@@ -725,11 +798,21 @@ own the human authorization policy for business actions.
 Without a handler, `auto_approve_permissions=False` selects an available typed
 rejection option for `session/request_permission`. A valid request with no
 compatible option returns `-32602`, including a legacy ID-only request in this
-configuration. The `fs/*` and `terminal/*` host services apply their own root,
-schema and resource checks. Applications enforce per-path human approval and
-any stronger restrictions through their host/provider policy and OS isolation.
+configuration. File and terminal callbacks follow a separate policy.
 
-An explicit `permission_handler` receives frozen request data and must return a request-bound decision. `permission_handler=None` preserves boolean selection; a configured handler takes precedence over `auto_approve_permissions`. Errors, invalid decisions, cancellation or timeout cancel the request without falling back to automatic approval. A valid legacy ID-only request is cancelled before the handler runs. `permission_handler_timeout` defaults to `30.0` seconds and requires `0 < timeout <= 300`; it cannot preempt application code that blocks the event loop. Both new settings are keyword-only, preserving existing positional configuration arguments.
+**Host services in 0.2.8.** For clients based on `ACPClientBase`,
+set `ACPConfig(enable_host_services=False)`
+to omit file and terminal capabilities and reject `fs/*` and `terminal/*`
+callbacks, including supported aliases, with `-32601`. This keyword-only
+boolean defaults to `True`. `ACPConfig.from_env()` accepts the explicit
+keyword but ignores `ACP_ENABLE_HOST_SERVICES`. The client captures the
+setting at construction. Check `client.host_services_enabled` to inspect it.
+
+Enabled services apply root, schema and resource checks. The switch does
+not control MCP approvals or native CLI access. Enforce any per-path human
+approval in the application and use OS isolation for untrusted processes.
+
+An explicit `permission_handler` receives frozen request data and must return a request-bound decision. `permission_handler=None` preserves boolean selection; a configured handler takes precedence over `auto_approve_permissions`. Errors, invalid decisions, cancellation or timeout cancel the request without falling back to automatic approval. A valid legacy ID-only request is cancelled before the handler runs. `permission_handler_timeout` defaults to `30.0` seconds and requires `0 < timeout <= 300`. The client limits the wait to the shorter of this setting and `timeout_prompt`. It cannot preempt application code that blocks the event loop. Both settings are keyword-only, preserving existing positional configuration arguments.
 
 ```python
 from soulacp import ACPConfig
@@ -753,9 +836,29 @@ JSON types and values.
 
 Context fields are `provider`, `session_id`, `tool_call_id`, `server_name`, `tool_name` and `arguments`. They describe provider-sourced structured evidence, not tool safety or OS isolation. Correlation requires live activity received before the permission request on the same client, transport, session and turn after the prompt write; stale, conflicting or replayed evidence is refused and checked again before the reply. Safe object representations do not make raw fields safe to log.
 
-In SoulACP 0.2.7, Codex correlation retains at most 64 Native tool-call IDs per physical transport, including invalid or non-MCP starts. Turns, session changes, generation changes and failed loads do not reset this history. A 65th distinct ID blocks correlation until a new physical transport. Requests with unrecorded IDs then require verified context and are cancelled if that context is missing or invalid. IDs already recorded as non-MCP retain ordinary handling for requests without an MCP approval marker. There is no eviction, automatic rotation or retry. This is not 64 guaranteed permissions or unlimited-session support. Other provider permissions remain untrusted request data; the application owns its precise policy.
+Codex tracks up to 64 distinct tool-call IDs per physical transport. A valid
+ID counts even if its initial activity is unusable or unrelated to MCP.
+Changing turns, sessions or generations and failing a load do not reset the
+count. A 65th distinct valid ID blocks correlation until a new transport.
+Unclassified IDs then require verified context. Recorded non-MCP IDs retain
+ordinary handling for requests without an MCP approval marker. There is no
+eviction, automatic rotation or retry.
 
-These APIs are available in SoulACP 0.2.7. Verify the installed version and API before use. A permission handler is not a global host-service deny switch or a human business-authorization gate.
+In 0.2.8, an explicitly empty, invalid or over-budget `toolCallId` cannot
+take the ordinary approval path. Codex MCP checks remain in force if the
+configured provider changes temporarily. Restoring the provider cannot
+revive an approval invalidated by completion, failure, a duplicate call ID
+or conflicting arguments. MCP calls first seen during the mismatch still
+require verified context, even without an approval marker. If the provider
+is already incorrect when the client sends the prompt, correcting it cannot
+establish a valid MCP approval context for that turn.
+
+Treat other providers' permission data as untrusted input and apply your
+own authorization policy.
+
+The permission handler and Codex context APIs have been available since
+SoulACP 0.2.7. A successful permission decision does not establish human
+consent for a business action.
 
 `pool_size` is not a concurrency limit. Total physical capacity is bounded by
 `pool_max_connections` for each pool instance. Each `ManagedSession` creates
@@ -773,8 +876,8 @@ changes.
 
 Boolean configuration variables parsed by `ACPConfig.from_env()` accept
 `true/false`, `1/0`, `yes/no`, or
-`on/off`; invalid values raise `ValueError` instead of silently disabling a
-feature. OpenClaw does not receive `--session` by default, so each ACP bridge
+`on/off`. An empty string uses the default. Other invalid values raise
+`ValueError`. OpenClaw does not receive `--session` by default, so each ACP bridge
 uses its isolated session key. Setting `OPENCLAW_SESSION_KEY` deliberately opts
 into OpenClaw's shared/attached session routing.
 Configuration errors report fields and constraints without echoing raw input;
@@ -868,10 +971,14 @@ sent.
 
 `ACPConfig()` uses constructor defaults and explicit arguments; it does not
 read `ACP_*` values automatically. `ACPConfig.from_env()` reads the process
-environment, with explicit keyword arguments taking precedence. SoulACP does
-not load `.env` files; the calling application or shell must load any required
-values before constructing the config. Never print that environment to diagnose
-a setting.
+environment before applying keyword overrides. A malformed boolean or numeric
+value can therefore raise `ValueError` even if you override that field.
+SoulACP does not load `.env` files. Load any required values in the calling
+application or shell before constructing the config. Keep the environment private.
+
+Set `ACP_PROVIDER` and `ACP_MODEL` together when changing providers. Setting
+only `ACP_PROVIDER=codex` leaves the default model at `claude-acp/sonnet`.
+Use `ACP_MODEL=codex-acp/default` for the Codex provider's own selection.
 
 ```python
 import asyncio
@@ -906,11 +1013,22 @@ For streaming APIs, time spent by the caller processing an already-yielded
 chunk is not charged again by the generator-side prompt deadline. A native
 ACP `session/prompt` RPC that is still in flight retains its original
 end-to-end deadline.
-When an individual outbound RPC is cancelled or times out, soulacp first sends
-the standard best-effort `$/cancel_request` notification. Incoming
-`$/cancel_request` notifications cancel matching host requests before their
-reply starts and return JSON-RPC code `-32800`; prompt timeout cleanup still
-retires the transport so a late response cannot leak into a later lease.
+
+When an outbound RPC is cancelled or times out, SoulACP attempts to send
+`$/cancel_request`. Prompt timeout cleanup retires the transport so a late
+response cannot leak into a later lease.
+
+For an incoming `$/cancel_request`, SoulACP cancels only the matching
+in-flight request on the original connection and releases its permission
+context. Before a reply starts, it attempts one `-32800` response if that
+connection is still writable. After a reply starts, the first cancellation
+triggers an internal notification and the original send continues. Duplicate
+cancellations cause no second reply.
+
+On the standard async transport, the local result notification follows
+`write()` on the same open pipe and precedes `drain()`, which can still fail.
+It grants no permission and does not confirm delivery. Error frames and
+OpenCode's separate synchronous sender do not emit this notification.
 
 On Windows, the standard Claude and Codex clients send EOF on disconnect and
 wait up to eight seconds for the owned adapter process. The pool retains the
@@ -1034,6 +1152,32 @@ the direct child process, and terminal wait follows that child's exit with only
 a bounded output-drain window; use OS job/container
 isolation when descendant-process cleanup must be guaranteed.
 
+**Local terminal evidence.** Import `TerminalService` from `soulacp.services`.
+If your code created the terminal with `created = await service.create(...)`,
+use `terminal_id = created["terminalId"]`. Bind that ID once on the same service
+and event loop. With `loop = asyncio.get_running_loop()`, use
+`owner = service.bind_evidence(terminal_id, deadline=loop.time() + 5.0)`.
+Use a finite float on the loop's clock as the deadline. This adds no ACP RPC.
+
+**Binding starts collection immediately.** The collector releases the terminal
+automatically even if you never await the result. If the direct child is still running at the
+deadline, cleanup can call `terminate()` and, if needed, `kill()`. Cleanup
+may outlast the deadline. Successful release invalidates the terminal ID.
+
+Use `await owner.collect()` to retrieve the same immutable result on each
+successful read. Cancelling a wait leaves collection running. Check `timed_out`
+separately from `exit_code`. Collection requires the original process, a
+successful release and complete, untruncated output through EOF. Truncated
+output or an unconfirmed exit order raises `TerminalEvidenceUnavailable` from
+`soulacp.services.terminal_service`. Calling `release()` or `kill()` separately
+can invalidate a pending result. Closing the service invalidates pending
+observations even if cleanup fails. A failed release retains the terminal
+for a later explicit cleanup attempt.
+
+The result's `output` combines stdout and stderr as raw bytes. Default
+representations hide the output, but explicit reads and serialization can
+expose it. Keep it private.
+
 ### Pool statistics and OpenTelemetry
 
 `get_stats()` retains the original keys and adds closed/idle/active/checking/
@@ -1080,6 +1224,7 @@ diagnostic field; protect it as private application data.
 Claude model-selection values are omitted from default logs; sensitive opt-in
 renders them with escaped line breaks rather than additional log lines.
 
+Report vulnerabilities through the [private security advisory channel](https://github.com/AIXP-Labs/SoulACP/security/advisories/new).
 Before sharing an issue, trace, or test report, remove credentials, authorization
 headers, cookies, prompts/responses, session IDs, personal paths, and identifying
 data. Do not attach `.env`, provider authentication files, session caches, raw
@@ -1153,15 +1298,36 @@ python -m pytest tests/ -W error -v --cov=soulacp --cov-branch --cov-report=term
 
 # Offline ownership-transfer regressions; no authenticated CLI calls
 python -m pytest tests/test_resume_test_lifecycle.py -W error -v
+```
 
-# Integration tests (requires installed and authenticated CLIs)
-python -m pytest --run-integration tests/test_integration.py -W error -v          # Claude Code
-python -m pytest --run-integration tests/test_integration_gemini.py -W error -v   # Gemini
-python -m pytest --run-integration tests/test_integration_codex.py -W error -v    # Codex
+**Optional live tests.** Commands with `--run-integration` can use real accounts,
+incur charges, run tools and change cached credentials. Select only the tests
+for an installed CLI with an approved test identity in a trusted workspace.
+Some tests use `ACPConfig()` defaults, including automatic approval, even if
+you set `ACP_AUTO_APPROVE=false`. Read the [Gemini warning](#gemini) before
+running Gemini or the full suite.
 
+```bash
+# Claude Code
+python -m pytest --run-integration tests/test_integration.py -W error -v
+```
+
+```bash
+# Gemini
+python -m pytest --run-integration tests/test_integration_gemini.py -W error -v
+```
+
+```bash
+# Codex
+python -m pytest --run-integration tests/test_integration_codex.py -W error -v
+```
+
+```bash
 # All unit + integration + stdio stress tests
 python -m pytest --run-integration tests/ -W error -v
+```
 
+```bash
 # Static checks used by CI
 python -m ruff check src/soulacp/ tests/ examples/ tools/
 python -m ruff format --check src/soulacp/ tests/ examples/ tools/
@@ -1169,11 +1335,22 @@ python -m pyright
 # Source type completeness (Bash)
 PYTHONPATH=src python -m pyright --verifytypes soulacp --ignoreexternal
 python -m bandit -q -r src/soulacp
+```
 
-# Build into a new, nonexistent output directory; do not mix historical releases
-python tools/build_release.py --outdir dist/0.2.7
-python -m twine check dist/0.2.7/soulacp-0.2.7-py3-none-any.whl dist/0.2.7/soulacp-0.2.7.tar.gz
-python tools/check_sdist.py dist/0.2.7/soulacp-0.2.7.tar.gz
+```bash
+# Local preview only. Choose a new output directory.
+python tools/build_release.py --outdir dist/0.2.8-local
+python -m twine check dist/0.2.8-local/soulacp-0.2.8-py3-none-any.whl dist/0.2.8-local/soulacp-0.2.8.tar.gz
+python tools/check_sdist.py dist/0.2.8-local/soulacp-0.2.8.tar.gz
+```
+
+For a release, first review the source manifest using the release identity checklist below.
+Run the following commands with a new output directory and the reviewed `--source-manifest` file.
+
+```bash
+python tools/build_release.py --outdir dist/0.2.8 --source-manifest ../release-source-manifest.json
+python -m twine check dist/0.2.8/soulacp-0.2.8-py3-none-any.whl dist/0.2.8/soulacp-0.2.8.tar.gz
+python tools/check_sdist.py dist/0.2.8/soulacp-0.2.8.tar.gz
 ```
 
 In native PowerShell, run the other static checks above as written and use this
@@ -1350,7 +1527,7 @@ This software is **experimental** and provided for **research and educational pu
 
 ---
 
-Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.7. www.soulacp.dev
+Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.8. www.soulacp.dev
 
 <a id="alignment-philosophy"></a>
 

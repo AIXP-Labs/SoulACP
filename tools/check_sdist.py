@@ -28,6 +28,7 @@ PRIVATE_DIRECTORIES = {
     ".mypy_cache",
     ".pytest_cache",
     ".ruff_cache",
+    ".soulacp",
     ".venv",
     ".venv-ci-tools",
     ".venv-hooks",
@@ -37,17 +38,24 @@ PRIVATE_DIRECTORIES = {
     "reports",
 }
 PRIVATE_FILENAMES = {
+    ".claude.json",
     ".credentials.json",
     ".netrc",
     ".pypirc",
     "_netrc",
     "auth.json",
     "credentials.json",
+    "id_ed25519",
+    "id_rsa",
     "requirements-min.txt",
     "sessions.json",
     "uv.lock",
 }
 PRIVATE_SUFFIXES = {".db", ".dpapi", ".har", ".key", ".log", ".pcap", ".pcapng", ".pfx", ".p12", ".sqlite", ".sqlite3"}
+
+DATABASE_SIDECARS = tuple(
+    extension + suffix for extension in (".db", ".sqlite", ".sqlite3") for suffix in ("-wal", "-shm", "-journal")
+)
 
 
 def _private_input(path):
@@ -58,6 +66,8 @@ def _private_input(path):
     return (
         bool(PRIVATE_DIRECTORIES.intersection(parts))
         or filename in PRIVATE_FILENAMES
+        or filename.endswith(DATABASE_SIDECARS)
+        or re.fullmatch(r"(?:auth|sessions|\.?credentials|\.claude)\.json\.(?:bak|backup.*)", filename) is not None
         or path.suffix.lower() in PRIVATE_SUFFIXES
         or (
             (filename == ".env" or filename.startswith(".env."))

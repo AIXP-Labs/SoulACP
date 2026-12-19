@@ -1,10 +1,13 @@
 # Contributing to soulacp
 
+[简体中文](CONTRIBUTING_CN.md)
+
 Thank you for your interest in contributing to soulacp!
 
 > ⚠️ **Contribution Status (Current Stage)**
 >
 > We welcome **discussion through GitHub Issues** at this stage of development.
+> Report vulnerabilities privately through [SECURITY.md](SECURITY.md).
 >
 > **External Pull Requests are not currently accepted.** If you have a proposal — bug report, feature idea, new adapter suggestion, or improvement — please open an issue describing it. If we agree it adds value, maintainers will implement it and credit you.
 >
@@ -19,7 +22,7 @@ Thank you for your interest in contributing to soulacp!
 ### Reporting Issues
 
 - Use [GitHub Issues](https://github.com/AIXP-Labs/SoulACP/issues) to report bugs, suggest features, or propose new adapters
-- For new CLI adapter requests, use the `new-adapter` label
+- For new CLI adapter requests, use the `new-adapter` label if you can apply it
 - For bugs, include reproduction steps and SoulACP version (`python -c "import soulacp; print(soulacp.__version__)"`)
 - Provide clear descriptions with examples
 
@@ -55,7 +58,7 @@ Maintainers will assess and implement if approved.
 - Unit tests: `python -m pytest tests/ -W error -m "not integration" -q`
 - Minimum supported development stack: use a new environment and the `lowest-direct` command in the [README](README.md#testing)
 - Repository hooks: use the separate Python >=3.11 environment below; validate the full checkout without omitting hooks
-- Coverage measures statements and branches; the configured project threshold applies to the combined result
+- The 75% coverage threshold applies to statements and branches combined
 - Code style: `python -m ruff check src/soulacp/ tests/ examples/ tools/` and `python -m ruff format --check src/soulacp/ tests/ examples/ tools/`
 - Type hints required (`py.typed` package); validate with `python -m pyright`
   and `PYTHONPATH=src python -m pyright --verifytypes soulacp --ignoreexternal`
@@ -77,14 +80,16 @@ The Windows `3.16-dev` preview runs the same suite with `pytest-asyncio>=2.0.0a1
 which supports the removal of asyncio event-loop policies in CPython 3.16.
 Windows 3.15 and the 3.16 preview prepare PyYAML with
 `PYYAML_FORCE_LIBYAML=0` for the source build when a compatible wheel is unavailable.
-Ubuntu 3.16 passed a separate local run with an upstream-built CFFI wheel.
-Its public development-dependency installation still requires a compatible
-CFFI release before it can join the hosted matrix.
+Ubuntu 3.16 passed a separate local run with a CFFI wheel built from upstream
+source. Before adding it to the hosted matrix, verify a fresh development
+install with a compatible public CFFI release.
 
 CI selects non-provider tests with `-m "not integration"`. Report the
-deselected provider cases separately. The 12 regular interpreter cells exercise
-normal resolution. The Windows preview is an additional cell. The dedicated jobs check fresh minimum and dual-platform
-resolutions and audit the third-party packages installed in those environments.
+deselected provider cases separately. The 12 regular combinations use normal
+dependency resolution, with one additional Windows preview. Separate jobs
+check the minimum direct development dependencies on Ubuntu with Python 3.10
+and fresh development and hook dependencies on both platforms with Python 3.12.
+They audit the third-party packages installed in those environments.
 Use `uv pip` and the dependency floors documented in the README.
 
 For the configured statement/branch coverage gate, run
@@ -125,19 +130,25 @@ new inputs, run the same hooks explicitly on them as well; for example:
 ```
 
 On Windows use `py -3.11 -m venv .venv-hooks` and
-`.venv-hooks\Scripts\python.exe` in place of the Unix interpreter path.
+`.\.venv-hooks\Scripts\python.exe` in place of the Unix interpreter path.
 Run the dependency audit against the installed minimum development and hook
 resolutions, and run the repository hooks in the separate hook environment.
-`make hooks` uses that isolated interpreter, not `pre-commit` from the ambient
-PATH. For a different location, pass `HOOKS_PYTHON="/absolute/path/to/python"`.
-Without make, use `python tools/run_hooks.py --python <hook-interpreter>`.
-The wrapper refuses Python <3.11 or a missing environment instead of falling
-back to a global tool. Git ignore rules protect the documented local environment
+The local pip example uses normal resolution. The CI quality job uses
+`--resolution lowest-direct` for the hook environment and uses that same
+interpreter for the audit and hooks.
+
+Locally, `make hooks` uses the interpreter in the isolated hook environment.
+For a different location, pass `HOOKS_PYTHON="/absolute/path/to/python"`.
+Without make, run `python tools/run_hooks.py --python .venv-hooks/bin/python`
+in Bash on Unix or `python tools/run_hooks.py --python .\.venv-hooks\Scripts\python.exe`
+in PowerShell on Windows.
+The wrapper rejects Python <3.11 or a missing interpreter without falling
+back to a global `pre-commit`. Git ignore rules protect the documented local environment
 and session-cache locations, but are not a substitute for reviewing staged files.
 
 ### Release Identity and Privacy
 
-For the current **0.2.7** source target:
+For the current **0.2.8** source target:
 
 1. Check `pyproject.toml`, `src/soulacp/meta.py`, the current documentation
    footers, and the current changelog entry.
@@ -147,6 +158,8 @@ For the current **0.2.7** source target:
    the reviewed paths in `tools/sdist-inputs.txt`. The source archive must match
    those files byte for byte and contain only the expected build metadata.
    Update the list when reviewing additions or removals to the release inputs.
+   Before pushing, compare the Git-tracked paths under `src/soulacp/` with
+   that part of the list. CI checks the paths after upload.
    For release acceptance, pass the independently reviewed JSON manifest via
    `--source-manifest`. Its `files` array contains one entry per reviewed path
    in `tools/sdist-inputs.txt`, with `path` (repository-relative), `bytes` (file
@@ -158,11 +171,11 @@ For the current **0.2.7** source target:
 
    ```bash
    # Ordinary local build
-   python tools/build_release.py --outdir dist/0.2.7-local
+   python tools/build_release.py --outdir dist/0.2.8-local
    # Alternatively: make build DIST_DIR=dist/another-new-directory
 
    # Formal release build with the reviewed manifest
-   python tools/build_release.py --outdir dist/0.2.7 --source-manifest ../release-source-manifest.json
+   python tools/build_release.py --outdir dist/0.2.8 --source-manifest ../release-source-manifest.json
    ```
 
 3. Check both archives' metadata and package `__version__`; compare package
@@ -176,8 +189,8 @@ For the current **0.2.7** source target:
    environment, using the actual absolute artifact path.
 
    ```bash
-   python -I -m pip install --no-cache-dir --no-deps "/path/to/dist/0.2.7/soulacp-0.2.7-py3-none-any.whl"
-   python -I -m pip install --no-cache-dir --no-deps "/path/to/dist/0.2.7/soulacp-0.2.7.tar.gz"
+   python -I -m pip install --no-cache-dir --no-deps "/path/to/dist/0.2.8/soulacp-0.2.8-py3-none-any.whl"
+   python -I -m pip install --no-cache-dir --no-deps "/path/to/dist/0.2.8/soulacp-0.2.8.tar.gz"
    ```
 
    `--no-deps` skips project dependencies. Installing from the source archive
@@ -227,7 +240,10 @@ remote page or model is available. Preserve older changelog entries as history.
 Configuration examples must distinguish `ACPConfig()` from
 `ACPConfig.from_env()` and never imply automatic `.env` loading. Permission
 examples must separate `session/request_permission` selection from `fs/*` and
-`terminal/*` service policy. For documentation-only edits in Python files,
+`terminal/*` service policy. A handler overrides the boolean approval setting.
+To disable host callbacks, set `enable_host_services=False` at client
+construction. This leaves the CLI's OS permissions unchanged.
+For documentation-only edits in Python files,
 compare executable ASTs with documentation strings removed and retain runtime
 regressions; a green prose/link check alone does not establish unchanged behavior.
 
@@ -243,4 +259,4 @@ Copyright 2026 AIXP Labs AIXP.dev | SoulACP.dev
 
 ---
 
-Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.7. www.soulacp.dev
+Align Axiom 0: Human Sovereignty and Wellbeing. Version: SoulACP V0.2.8. www.soulacp.dev
